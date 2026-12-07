@@ -3,8 +3,10 @@ import { RandomNumberGenerator } from './RandomNumberGenerator';
 import { BetSlip, type SlipResult } from './BetSlip';
 import { VirtualWallet } from './VirtualWallet';
 import { SpinHistory, type StatsData } from './SpinHistory';
-import { settle, totalStake, type Bets, type Settlement } from './PayoutCalculator';
+import { settle, settleExact, totalStake, type Bets, type Settlement } from './PayoutCalculator';
 import { AutoController } from './AutoMode';
+import { isRCString, isSafeRC, tryRC, type RCInput } from './rc';
+import { limitIssue, normalizeLimits, type BetLimits } from './limits';
 
 export type Phase = 'idle' | 'spinning';
 
@@ -27,12 +29,25 @@ export function payoutForRound(meta: RouletteRoundMeta): number {
   return settle(meta.bets, meta.result).totalReturn;
 }
 
+/** Exact (BigInt) return for a pending round, computed independently of settle(): the hub's payout verifier. */
+export function payoutForRoundExact(meta: RouletteRoundMeta): bigint {
+  if (!meta || typeof meta !== 'object') throw new RangeError('bad round data');
+  return settleExact(meta.bets, meta.result).totalReturn;
+}
+
+/** Total stake of a round's bets, exact; throws on invalid bets. */
+export function stakeForRoundExact(meta: RouletteRoundMeta): bigint {
+  if (!meta || typeof meta !== 'object') throw new RangeError('bad round data');
+  return settleExact(meta.bets, meta.result).totalStake;
+}
+
 /**
  * External credit store used when the game runs inside the casino hub. The hub's shared wallet implements it.
  * Standalone play never uses this; it keeps the built-in VirtualWallet and localStorage save.
  */
 export interface RoundBank {
-  readonly balance: number;
+  /** Exact balance (bigint). A number is accepted from older hosts and must be a safe integer. */
+  readonly balance: bigint | number;
   /** Take `stake` and persist the round (with its already-decided result) as pending, before the spin is shown. */
   begin(round: { roundId: string; stake: number; meta: RouletteRoundMeta }): Promise<{ ok: true } | { ok: false; reason: string }>;
   /**
@@ -64,21 +79,22 @@ export interface SettleIssue {
 export const SETTLE_RETRY_MS = [400, 1000, 2500, 5000, 10000];
 
 export interface WalletLike {
-  readonly balance: number;
-  canAfford(amount: number): boolean;
-  debit(amount: number): void;
-  credit(amount: number): void;
-  set(amount: number): void;
+  readonly balance: bigint;
+  canAfford(amount: RCInput): boolean;
+  debit(amount: RCInput): void;
+  credit(amount: RCInput): void;
+  set(amount: RCInput): void;
 }
 
 /** Read-only view of a RoundBank for bet-slip affordability checks. Credits move only through begin/settle. */
 class BankWalletView implements WalletLike {
   constructor(private bank: RoundBank) {}
-  get balance() {
-    return this.bank.balance;
+  get balance(): bigint {
+    return tryRC(this.bank.balance) ?? 0n;
   }
-  canAfford(amount: number) {
-    return Number.isSafeInteger(amount) && amount >= 0 && amount <= this.bank.balance;
+  canAfford(amount: RCInput) {
+    const a = tryRC(amount);
+    return a !== null && a >= 0n && a <= this.balance;
   }
   debit(): void {
     throw new Error('credits move only through the bank');
@@ -91,9 +107,14 @@ class BankWalletView implements WalletLike {
   }
 }
 
+/**
+ * Standalone save. `balanceExact` is the exact balance (decimal string). `balance` is still written as a number
+ * (exact below 2^53, 0 above it) so an older build reading this save loads it instead of resetting it.
+ */
 export interface SaveData {
   v: 1;
   balance: number;
+  balanceExact?: string;
   bets: Bets;
   lastBets: Bets | null;
   stats: StatsData;
@@ -101,7 +122,14 @@ export interface SaveData {
   startingBalance: number;
 }
 
-export type StartResult = { ok: true; result: number } | { ok: false; reason: 'busy' | 'empty' | 'insufficient' | 'unavailable' };
+export type StartResult = { ok: true; result: number } | { ok: false; reason: 'busy' | 'empty' | 'insufficient' | 'unavailable' | 'limit' };
+
+/** Balance from a save: the exact string when present, else the old number field. null when unusable. */
+export function savedBalance(s: Partial<SaveData> | null | undefined): bigint | null {
+  if (!s) return null;
+  if (isRCString(s.balanceExact)) return BigInt(s.balanceExact);
+  return Number.isSafeInteger(s.balance) && (s.balance as number) >= 0 ? BigInt(s.balance as number) : null;
+}
 
 export class GameEngine {
   readonly wallet: WalletLike;
@@ -119,7 +147,12 @@ export class GameEngine {
   private listeners = new Set<() => void>();
   version = 0;
 
-  constructor(opts: { rng?: RandomNumberGenerator; startingBalance?: number; save?: SaveData | null; forcedResults?: number[]; bank?: RoundBank } = {}) {
+  /** Per-spot / table limits for this game (the hub passes its registry config; standalone keeps its chips). */
+  readonly limits: BetLimits;
+
+  constructor(opts: { rng?: RandomNumberGenerator; startingBalance?: number; save?: SaveData | null; forcedResults?: number[]; bank?: RoundBank; limits?: Partial<BetLimits> } = {}) {
+    this.limits = normalizeLimits(opts.limits);
+    this.slip.limits = this.limits;
     this.rng = opts.rng ?? new RandomNumberGenerator();
     this.startingBalance = opts.startingBalance ?? 1_000_000;
     this.forced = (opts.forcedResults ?? []).filter((n) => Number.isInteger(n) && n >= 0 && n <= 36);
@@ -127,7 +160,7 @@ export class GameEngine {
     this.bank = opts.bank ?? null;
     this.wallet = this.bank
       ? new BankWalletView(this.bank)
-      : new VirtualWallet(s && Number.isSafeInteger(s.balance) && s.balance >= 0 ? s.balance : this.startingBalance);
+      : new VirtualWallet(savedBalance(s) ?? BigInt(this.startingBalance));
     this.history = new SpinHistory(s?.stats);
     if (s) {
       if (Number.isSafeInteger(s.startingBalance) && s.startingBalance > 0) this.startingBalance = s.startingBalance;
@@ -166,7 +199,8 @@ export class GameEngine {
     this.listeners.forEach((f) => f());
   }
 
-  get balance() {
+  /** Exact balance. */
+  get balance(): bigint {
     return this.wallet.balance;
   }
   get tableTotal() {
@@ -210,6 +244,7 @@ export class GameEngine {
     const bets = { ...this.slip.current };
     const stake = totalStake(bets);
     if (stake <= 0) return { ok: false, reason: 'empty' };
+    if (limitIssue(bets, this.limits)) return { ok: false, reason: 'limit' };
     if (!this.wallet.canAfford(stake)) return { ok: false, reason: 'insufficient' };
     const result = this.drawResult();
     this.wallet.debit(stake);
@@ -236,6 +271,7 @@ export class GameEngine {
     const bets = { ...this.slip.current };
     const stake = totalStake(bets);
     if (stake <= 0) return { ok: false, reason: 'empty' };
+    if (limitIssue(bets, this.limits)) return { ok: false, reason: 'limit' };
     if (!this.wallet.canAfford(stake)) return { ok: false, reason: 'insufficient' };
     this.phase = 'spinning'; // claim the round locally before the await, so a second click is refused
     this.emit();
@@ -379,7 +415,7 @@ export class GameEngine {
   /** Free refill when credits are low (below 10% of the starting balance or unable to cover the table). */
   get canRefill() {
     if (this.bank) return this.phase === 'idle' && this.bank.canRefill();
-    return this.phase === 'idle' && this.wallet.balance < Math.max(1, Math.floor(this.startingBalance / 10));
+    return this.phase === 'idle' && this.wallet.balance < BigInt(Math.max(1, Math.floor(this.startingBalance / 10)));
   }
   refill(): boolean {
     if (!this.canRefill) return false;
@@ -424,9 +460,11 @@ export class GameEngine {
   }
 
   serialize(): SaveData {
+    const bal = this.bank ? 0n : this.wallet.balance;
     return {
       v: 1,
-      balance: this.bank ? 0 : this.wallet.balance,
+      balance: isSafeRC(bal) ? Number(bal) : 0,
+      balanceExact: bal.toString(),
       bets: this.slip.current,
       lastBets: this.lastBets,
       stats: this.history.data,

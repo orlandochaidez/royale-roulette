@@ -31,7 +31,7 @@ function NumField({ label, value, onChange, disabled, placeholder, testid }: { l
   );
 }
 
-export function AutoMode({ cfg, onCfg, active, played, net, lastStop }: { cfg: AutoConfig; onCfg: (c: AutoConfig) => void; active: boolean; played: number; net: number; lastStop: AutoStopReason | null }) {
+export function AutoMode({ cfg, onCfg, active, played, net, lastStop }: { cfg: AutoConfig; onCfg: (c: AutoConfig) => void; active: boolean; played: number; net: bigint; lastStop: AutoStopReason | null }) {
   return (
     <div className="auto-panel">
       <NumField label="Number of Rounds (blank = ∞)" value={cfg.rounds} onChange={(rounds) => onCfg({ ...cfg, rounds })} disabled={active} placeholder="∞" testid="auto-rounds" />
@@ -47,11 +47,11 @@ export function AutoMode({ cfg, onCfg, active, played, net, lastStop }: { cfg: A
         {active ? (
           <>
             <span className="dot-live" /> Auto running · round {played + 1}
-            {cfg.rounds ? ` of ${cfg.rounds}` : ''} · net {net >= 0 ? '+' : ''}
+            {cfg.rounds ? ` of ${cfg.rounds}` : ''} · net {net >= 0n ? '+' : ''}
             {fmt(net)}
           </>
         ) : lastStop ? (
-          <>Auto off · {REASONS[lastStop]} · {played} rounds, net {net >= 0 ? '+' : ''}{fmt(net)}</>
+          <>Auto off · {REASONS[lastStop]} · {played} rounds, net {net >= 0n ? '+' : ''}{fmt(net)}</>
         ) : (
           <>Auto off. Uses the bets on the table each round.</>
         )}

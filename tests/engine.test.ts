@@ -133,10 +133,10 @@ describe('wallet and bet slip', () => {
   it('wallet debit/credit and insufficient funds', () => {
     const w = new VirtualWallet(100);
     w.debit(40);
-    expect(w.balance).toBe(60);
+    expect(w.balance).toBe(BigInt(60));
     expect(() => w.debit(61)).toThrow();
     w.credit(5);
-    expect(w.balance).toBe(65);
+    expect(w.balance).toBe(BigInt(65));
     expect(() => w.credit(0.5)).toThrow();
     expect(() => new VirtualWallet(-1)).toThrow();
   });
@@ -208,18 +208,18 @@ describe('game engine rounds', () => {
     g.place('d:2', 50);
     const r = g.startRound();
     expect(r).toEqual({ ok: true, result: 17 });
-    expect(g.balance).toBe(840);
+    expect(g.balance).toBe(BigInt(840));
     expect(g.place('red', 1).ok).toBe(false); // locked during spin
     expect(g.startRound()).toEqual({ ok: false, reason: 'busy' }); // never two rounds at once
     const s = g.finishRound()!;
     expect(s.totalReturn).toBe(360 + 0 + 150);
-    expect(g.balance).toBe(840 + 510);
+    expect(g.balance).toBe(BigInt(840 + 510));
     expect(g.history.data.wagered).toBe(160);
     expect(g.history.data.won).toBe(510);
     // bets stay on table; next forced result 0 loses all
     g.startRound();
     g.finishRound();
-    expect(g.balance).toBe(1350 - 160);
+    expect(g.balance).toBe(BigInt(1350 - 160));
     expect(g.history.last()).toEqual([0, 17]);
   });
   it('refuses to spin with insufficient credits or no bets', () => {
@@ -228,11 +228,11 @@ describe('game engine rounds', () => {
     g.place('black', 100);
     g.startRound();
     g.finishRound(); // 5 is red -> lose everything
-    expect(g.balance).toBe(0);
+    expect(g.balance).toBe(BigInt(0));
     expect(g.startRound()).toEqual({ ok: false, reason: 'insufficient' });
     expect(g.canRefill).toBe(true);
     g.refill();
-    expect(g.balance).toBe(100);
+    expect(g.balance).toBe(BigInt(100));
   });
   it('repeat bet restores last pattern', () => {
     const g = new GameEngine({ startingBalance: 1000, forcedResults: [1] });
@@ -264,7 +264,7 @@ describe('game engine rounds', () => {
     const save = JSON.parse(JSON.stringify(g.serialize()));
     const g2 = new GameEngine({ save });
     expect(g2.phase).toBe('idle');
-    expect(g2.balance).toBe(990 + 360);
+    expect(g2.balance).toBe(BigInt(990 + 360));
     expect(g2.history.last()).toEqual([9]);
   });
 });
@@ -274,7 +274,7 @@ describe('stats', () => {
     const h = new SpinHistory();
     [0, 1, 2, 19, 36].forEach((n) => h.record(n, 10, 0));
     expect(h.summary()).toEqual({ red: 3, black: 1, green: 1, odd: 2, even: 2, low: 2, high: 2 });
-    expect(h.net).toBe(-50);
+    expect(h.net).toBe(BigInt(-50));
   });
 });
 

@@ -1,4 +1,5 @@
 /** Auto-play decisions (pure). The UI runs one round at a time and asks `decide` before each. */
+import { toRC, type RCInput } from './rc';
 export interface AutoConfig {
   rounds: number; // 0 = until stopped
   stopOnProfit: number; // 0 = off; stop once session net >= this
@@ -14,7 +15,8 @@ export class AutoController {
   active = false;
   stopRequested: AutoStopReason | null = null;
   played = 0;
-  net = 0;
+  /** Session net, exact. */
+  net = 0n;
   cfg: AutoConfig = { ...DEFAULT_AUTO };
   lastStop: AutoStopReason | null = null;
 
@@ -23,7 +25,7 @@ export class AutoController {
     this.active = true;
     this.stopRequested = null;
     this.played = 0;
-    this.net = 0;
+    this.net = 0n;
     this.lastStop = null;
   }
 
@@ -32,20 +34,22 @@ export class AutoController {
     if (this.active) this.stopRequested = reason;
   }
 
-  roundSettled(net: number) {
+  roundSettled(net: RCInput) {
     this.played++;
-    this.net += net;
+    this.net += toRC(net);
   }
 
   /** Should another round start? `stake` is the table total, `balance` the credits available. */
-  decide(balance: number, stake: number): { go: true } | { go: false; reason: AutoStopReason } {
+  decide(balance: RCInput, stake: number): { go: true } | { go: false; reason: AutoStopReason } {
     const c = this.cfg;
+    const lim = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? BigInt(v as number) : 0n);
+    const profit = lim(c.stopOnProfit), loss = lim(c.stopOnLoss);
     let reason: AutoStopReason | null = this.stopRequested;
     if (!reason && c.rounds > 0 && this.played >= c.rounds) reason = 'rounds';
-    if (!reason && c.stopOnProfit > 0 && this.net >= c.stopOnProfit) reason = 'profit';
-    if (!reason && c.stopOnLoss > 0 && this.net <= -c.stopOnLoss) reason = 'loss';
+    if (!reason && profit > 0n && this.net >= profit) reason = 'profit';
+    if (!reason && loss > 0n && this.net <= -loss) reason = 'loss';
     if (!reason && stake <= 0) reason = 'empty';
-    if (!reason && stake > balance) reason = 'credits';
+    if (!reason && BigInt(stake) > toRC(balance)) reason = 'credits';
     if (reason) {
       this.active = false;
       this.stopRequested = null;

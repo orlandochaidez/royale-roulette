@@ -14,6 +14,13 @@ Play: https://orlandochaidez.com/arcade/royale-roulette/
 - Last 50 results, statistics panel (frequency, red/black, odd/even, low/high, last 100, wagered/won/net). Past results don't predict future spins.
 - Synthesized Web Audio SFX (no audio files), volume + mute, unlocked on first tap.
 - Starting balance 1,000,000 (configurable), free refill below 10% of it, progress saved in localStorage.
+- **Royale Coins (RC), exact at any size.** Balances, stats and auto-mode nets are BigInt; saves store the exact
+  balance as a string (`balanceExact`, plus the old number field so an older build still loads the save). Round
+  amounts stay plain numbers kept exact by a hard 100T table ceiling (x36 < 2^53) and per-game limits
+  (`src/engine/limits.ts`); `settleExact` recomputes every payout in BigInt. One shared formatter (`src/engine/rc.ts`)
+  and `<RCAmount>` (`src/components/RCAmount.tsx`): compact header balance (5K, 100K, 5M, 20B, 1.5T, truncated, never
+  rounded up) with the exact amount on hover, focus or tap. In the Royale Casino hub the host passes Roulette's
+  limits: presets 10K to 100M RC, 10K-100M per spot, 1B per round.
 - Phone layout: wheel on top, table in the middle, collapsible controls sheet, sticky chips + Play dock, zoomable table (buttons or pinch), safe areas, no page scroll. Landscape phones get a side-by-side layout.
 
 ## Fairness

@@ -68,7 +68,8 @@ input, select { font: inherit; }
   display: flex; align-items: center; gap: 6px; background: var(--bg-deep); border-radius: 6px; padding: 6px 10px; font-weight: 700;
   font-variant-numeric: tabular-nums; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); min-width: 0;
 }
-.balance-pill .bal { overflow: hidden; text-overflow: ellipsis; }
+.balance-pill .bal { min-width: 0; }
+.balance-pill .bal .rc-num { overflow: hidden; text-overflow: ellipsis; }
 .refill-btn { background: var(--green); color: #05290a; border: 0; border-radius: 4px; padding: 3px 8px; font-size: 12px; font-weight: 800; white-space: nowrap; }
 .top-icons { display: flex; gap: 4px; }
 .icon-btn { background: var(--slate); border: 0; border-radius: 6px; width: 34px; height: 34px; display: grid; place-items: center; font-size: 15px; }

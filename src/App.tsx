@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { GameEngine, fmt, colorOf, type Settlement, type SaveData, type AutoConfig, type RoundBank } from './engine';
+import { GameEngine, fmt, colorOf, formatRCCompact, rcForHook, normalizeLimits, ALL_DENOMS, type Settlement, type SaveData, type AutoConfig, type RoundBank, type BetLimits } from './engine';
+import { RCAmount } from './components/RCAmount';
 import { RouletteWheel, type WheelHandle } from './components/RouletteWheel';
 import { BettingTable } from './components/BettingTable';
 import { BettingControls, ChipCarousel, TotalAmount } from './components/BettingControls';
@@ -58,14 +59,19 @@ export interface RouletteHost {
   settings?: { muted?: boolean; reducedMotion?: boolean; fastSpin?: boolean };
   onExit: () => void;
   onFullscreen?: () => void;
+  /** The hub's per-game bet limits and chip presets for Roulette (registry config). */
+  limits?: Partial<BetLimits>;
 }
 
 export default function App({ host }: { host?: RouletteHost } = {}) {
   const settingsKey = host ? `${host.storagePrefix}settings` : SETTINGS_KEY;
   const saveKey = host ? `${host.storagePrefix}save` : SAVE_KEY;
-  const [settings, setSettingsState] = useState<Settings>(() => ({ ...loadSettings(settingsKey), ...stripUndef(host?.settings) }));
+  // Chip presets: the host's (hub limits) or the standalone chips.
+  const limits = useMemo(() => (host?.limits ? normalizeLimits(host.limits) : null), [host?.limits]);
+  const availableDenoms = limits ? limits.presets : [...ALL_DENOMS];
+  const [settings, setSettingsState] = useState<Settings>(() => withPresets({ ...loadSettings(settingsKey), ...stripUndef(host?.settings) }, limits?.presets));
   const engine = useMemo(
-    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(saveKey), forcedResults: forcedResultsFromUrl(), bank: host?.bank }),
+    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(saveKey), forcedResults: forcedResultsFromUrl(), bank: host?.bank, limits: limits ?? undefined }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -192,7 +198,9 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
           ? 'Place a bet first'
           : r.reason === 'insufficient'
             ? 'Not enough credits for these bets'
-            : r.reason === 'unavailable'
+            : r.reason === 'limit'
+              ? limitMsg(engine.limits)
+              : r.reason === 'unavailable'
               ? "Couldn't reach your credits. Try again."
               : 'Round in progress',
       );
@@ -247,7 +255,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
 
   const startAuto = () => {
     if (engine.tableTotal <= 0) return flash('Place bets on the table first');
-    if (engine.tableTotal > engine.balance) return flash('Not enough credits for these bets');
+    if (BigInt(engine.tableTotal) > engine.balance) return flash('Not enough credits for these bets');
     engine.auto.start(settings.auto);
     void runAuto();
   };
@@ -278,6 +286,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         SoundManager.chipPlace();
         setSettled(null);
       } else if (r.reason === 'insufficient') flash('Not enough credits');
+      else if (r.reason === 'limit') flash(limitMsg(engine.limits));
     },
     [engine, settings.chip, locked, flash],
   );
@@ -290,6 +299,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       else if (sound === 'remove') SoundManager.chipRemove();
       else SoundManager.click();
     } else if (fail && r.reason === 'insufficient') flash(fail);
+    else if (r.reason === 'limit') flash(limitMsg(engine.limits));
   };
   const onUndo = () => op(() => engine.undo(), 'remove');
   const onClear = () => op(() => engine.clear(), 'remove');
@@ -346,7 +356,9 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       ballNumber: () => wheel.current?.ballNumber() ?? null,
       isSpinning: () => !!wheel.current?.isSpinning() || roundLock.current,
       state: () => ({
-        balance: engine.balance,
+        balance: rcForHook(engine.balance),
+        balanceExact: engine.balance.toString(),
+        limits: { ...engine.limits },
         table: { ...engine.slip.current },
         total: engine.tableTotal,
         phase: engine.phase,
@@ -412,7 +424,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         void engine.refillAsync().then((ok) => {
           if (ok) {
             SoundManager.win();
-            flash(`Free refill: ${fmt(engine.startingBalance)} credits`);
+            flash(`Free refill: ${fmt(engine.startingBalance)} RC`);
           } else flash("Couldn't refill right now. Try again.");
         });
       }}
@@ -424,9 +436,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   const balancePill = (
     <div className="balance-pill" title={DISCLAIMER}>
       <span className="coin">◆</span>
-      <span className="bal" data-testid="balance" data-value={engine.balance}>
-        {fmt(balance)}
-      </span>
+      <RCAmount className="bal" value={balance} exact={engine.balance} testId="balance" align="center" />
       {refill}
     </div>
   );
@@ -462,7 +472,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         <>
           <span className="mult">{pop.mult.toFixed(2)}×</span>
           <span className="amt">
-            <span className="coin">◆</span> {fmt(pop.ret)}
+            <span className="coin">◆</span> {formatRCCompact(pop.ret)}
           </span>
           {pop.big && <span className="bigtag">BIG WIN</span>}
         </>
@@ -526,6 +536,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       )}
       {showSettings && (
         <SettingsPanel
+          available={availableDenoms}
           s={settings}
           onChange={setSettings}
           onClose={() => setShowSettings(false)}
@@ -628,6 +639,20 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
 }
 
 const EMPTY: string[] = [];
+
+/** Keep the chip denominations inside the host's presets (hub limits). */
+function withPresets(s: Settings, presets: number[] | undefined): Settings {
+  if (!presets || !presets.length) return s;
+  // A subset the player picked from these presets is kept; anything else (the standalone defaults) becomes all presets.
+  const chosen = s.denoms.length > 0 && s.denoms.every((d) => presets.includes(d));
+  const denoms = chosen ? s.denoms : [...presets];
+  const chip = denoms.includes(s.chip) ? s.chip : denoms[0];
+  return { ...s, denoms, chip };
+}
+
+function limitMsg(l: BetLimits) {
+  return `Table limits: ${formatRCCompact(l.minBet)} to ${formatRCCompact(l.maxBet)} RC per bet, ${formatRCCompact(l.maxRoundStake)} RC per round`;
+}
 
 function sameBets(a: Record<string, number>, b: Record<string, number> | null) {
   if (!b) return false;

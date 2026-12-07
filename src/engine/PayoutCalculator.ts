@@ -42,5 +42,27 @@ export function settle(bets: Bets, result: number): Settlement {
     }
   }
   const stake = totalStake(bets);
+  // Round amounts are kept below 2^53 by the table limits (limits.ts); refuse rather than round if that ever fails.
+  if (!Number.isSafeInteger(stake) || !Number.isSafeInteger(ret)) throw new RangeError('round amount out of exact range');
   return { result, totalStake: stake, totalReturn: ret, net: ret - stake, winningBetIds };
+}
+
+/**
+ * The same settlement computed in BigInt, independently of settle(): what a host (the casino wallet) uses to verify
+ * a payout before crediting it. Throws on an invalid result, an unknown bet id, or a stake that is not a positive
+ * safe integer.
+ */
+export function settleExact(bets: Bets, result: number): { totalStake: bigint; totalReturn: bigint } {
+  if (!Number.isInteger(result) || result < 0 || result > 36) throw new RangeError('bad result');
+  if (!bets || typeof bets !== 'object') throw new RangeError('bad bets');
+  let stake = 0n;
+  let ret = 0n;
+  for (const [id, v] of Object.entries(bets)) {
+    if (!Number.isSafeInteger(v) || v <= 0) throw new RangeError(`bad stake on ${id}`);
+    const def = getBet(id); // throws on an unknown bet id
+    const s = BigInt(v);
+    stake += s;
+    if (def.numbers.includes(result)) ret += s + s * BigInt(def.payout);
+  }
+  return { totalStake: stake, totalReturn: ret };
 }

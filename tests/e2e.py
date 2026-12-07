@@ -23,6 +23,15 @@ BETS17 = {
     'n:17': 3600, 'sp:17-20': 1800, 'c:17-18-20-21': 900, 'st:16-17-18': 1200,
     'sl:13-14-15-16-17-18': 600, 'd:2': 300, 'col:2': 300, 'black': 200, 'red': 0, 'sp:0-3': 0, 'c:0-1-2-3': 0,
 }
+def rc_compact(v):
+    # mirror of formatRCCompact: one decimal, truncated
+    units = [(10**12, 'T'), (10**9, 'B'), (10**6, 'M'), (10**3, 'K')]
+    for u, sfx in units:
+        if v >= u:
+            t = v * 10 // u
+            return f'{t // 10:,}' + (f'.{t % 10}' if t % 10 else '') + sfx
+    return str(v)
+
 fails = []
 def check(cond, msg):
     print(('  ok   ' if cond else '  FAIL ') + msg)
@@ -110,8 +119,12 @@ async def run_view(b, name, w, h, dpr, mob):
     ball = await pg.evaluate('window.__RR.ballNumber()')
     check(ball == 17, f'ball sits in pocket {ball}')
     await pg.wait_for_timeout(1000)  # count-up finished
-    shown = await pg.locator('[data-testid=balance]').inner_text()
-    check(shown.replace(',', '') == str(start - stake + ret), f'balance display {shown}')
+    # Royale Coins: the header shows the compact amount; the exact balance is in data-value and in the tap/hover bubble.
+    exp_bal = start - stake + ret
+    shown = await pg.locator('[data-testid=balance] .rc-num').inner_text()
+    exact_attr = await pg.get_attribute('[data-testid=balance]', 'data-value')
+    tip = await pg.locator('[data-testid=balance-exact]').text_content()
+    check(shown == rc_compact(exp_bal) and exact_attr == str(exp_bal) and tip.strip() == f'{exp_bal:,} RC', f'balance display {shown} (exact {exact_attr}, bubble {tip!r})')
     box = await pg.locator('[data-testid=result-box]').inner_text()
     check(box.strip() == '17', f'result box shows {box}')
     await pg.screenshot(path=f'{OUT}/{name}_5_win17.png')
