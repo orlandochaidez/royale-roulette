@@ -141,14 +141,61 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
 
   const speed = settings.reducedMotion ? 'reduced' : settings.fastSpin ? 'fast' : 'normal';
 
-  /** Runs exactly one round. Returns the settlement, or null if it could not start. */
+  /** Show a settled round: result box, win pop, sound, big-win effects. */
+  const reveal = useCallback(
+    (s: Settlement) => {
+      setSettled(s);
+      SoundManager.reveal();
+      const big = s.totalReturn >= s.totalStake * 10 && s.net > 0;
+      if (s.totalReturn > 0) {
+        setPop({ id: Date.now(), result: s.result, net: s.net, ret: s.totalReturn, mult: s.totalReturn / s.totalStake, big });
+        window.setTimeout(() => (big ? SoundManager.bigWin() : SoundManager.win()), 120);
+        if (big && !settings.reducedMotion) {
+          fx.current?.burst(90);
+          setShake(true);
+          window.setTimeout(() => setShake(false), 700);
+        }
+      } else {
+        setPop({ id: Date.now(), result: s.result, net: s.net, ret: 0, mult: 0, big: false });
+        SoundManager.lose();
+      }
+    },
+    [settings.reducedMotion],
+  );
+  // A round whose first settle failed and that a retry settled later: show its result then.
+  const revealRef = useRef(reveal);
+  revealRef.current = reveal;
+  useEffect(() => engine.onLateSettle((s) => revealRef.current(s)), [engine]);
+  // Retry a stuck settle as soon as the page is back or the network returns; stop timers on unmount.
+  useEffect(() => {
+    const kick = () => {
+      if (!document.hidden && engine.settleIssue?.retryable && !roundLock.current) void engine.retrySettle();
+    };
+    window.addEventListener('online', kick);
+    document.addEventListener('visibilitychange', kick);
+    return () => {
+      window.removeEventListener('online', kick);
+      document.removeEventListener('visibilitychange', kick);
+      engine.dispose();
+    };
+  }, [engine]);
+
+  /** Runs exactly one round. Returns the settlement, or null if it could not start or could not be settled yet. */
   const playRound = useCallback(async (): Promise<Settlement | null> => {
     if (roundLock.current || engine.phase !== 'idle') return null;
     roundLock.current = true;
     const r = await engine.beginRound();
     if (!r.ok) {
       roundLock.current = false;
-      flash(r.reason === 'empty' ? 'Place a bet first' : r.reason === 'insufficient' ? 'Not enough credits for these bets' : 'Round in progress');
+      flash(
+        r.reason === 'empty'
+          ? 'Place a bet first'
+          : r.reason === 'insufficient'
+            ? 'Not enough credits for these bets'
+            : r.reason === 'unavailable'
+              ? "Couldn't reach your credits. Try again."
+              : 'Round in progress',
+      );
       return null;
     }
     setSpinning(true);
@@ -159,27 +206,17 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     } catch {
       /* wheel busy: cannot happen with the round lock */
     }
-    const s = await engine.completeRound();
-    roundLock.current = false;
-    setSpinning(false);
-    if (!s) return null;
-    setSettled(s);
-    SoundManager.reveal();
-    const big = s.totalReturn >= s.totalStake * 10 && s.net > 0;
-    if (s.totalReturn > 0) {
-      setPop({ id: Date.now(), result: s.result, net: s.net, ret: s.totalReturn, mult: s.totalReturn / s.totalStake, big });
-      window.setTimeout(() => (big ? SoundManager.bigWin() : SoundManager.win()), 120);
-      if (big && !settings.reducedMotion) {
-        fx.current?.burst(90);
-        setShake(true);
-        window.setTimeout(() => setShake(false), 700);
-      }
-    } else {
-      setPop({ id: Date.now(), result: s.result, net: s.net, ret: 0, mult: 0, big: false });
-      SoundManager.lose();
+    let s: Settlement | null = null;
+    try {
+      s = await engine.completeRound();
+    } finally {
+      roundLock.current = false;
+      setSpinning(false);
     }
+    if (!s) return null; // not confirmed yet: the settle banner shows, retries run, the result shows when it lands
+    reveal(s);
     return s;
-  }, [engine, flash, speed, settings.reducedMotion]);
+  }, [engine, flash, speed, reveal]);
 
   // Auto mode loop: one round at a time, decision after each settled round.
   const autoRunning = useRef(false);
@@ -316,6 +353,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         last: engine.lastSettlement,
         history: engine.history.last(50),
         auto: { active: engine.auto.active, played: engine.auto.played, lastStop: engine.auto.lastStop },
+        settleIssue: engine.settleIssue ? { ...engine.settleIssue } : null,
       }),
     };
     if (import.meta.env.DEV || import.meta.env.MODE === 'test') hook.engine = engine;
@@ -328,8 +366,9 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   const winningBets = settled?.winningBetIds ?? EMPTY;
   const total = engine.tableTotal;
   const autoActive = engine.auto.active;
-  const playLabel = mode === 'auto' ? (autoActive ? (engine.auto.stopRequested ? 'Stopping…' : 'Stop Autobet') : 'Start Autobet') : spinning ? 'Spinning…' : 'Play';
-  const playDisabled = mode === 'auto' ? (!autoActive && (spinning || total === 0)) || (autoActive && !!engine.auto.stopRequested) : spinning || total === 0;
+  const unsettled = !spinning && engine.phase !== 'idle'; // a round waiting for the wallet to confirm its payout
+  const playLabel = unsettled ? 'Settling…' : mode === 'auto' ? (autoActive ? (engine.auto.stopRequested ? 'Stopping…' : 'Stop Autobet') : 'Start Autobet') : spinning ? 'Spinning…' : 'Play';
+  const playDisabled = unsettled || (mode === 'auto' ? (!autoActive && (spinning || total === 0)) || (autoActive && !!engine.auto.stopRequested) : spinning || total === 0);
 
   const modeTabs = (
     <div className="mode-toggle" role="tablist">
@@ -370,9 +409,12 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       className="refill-btn"
       data-testid="refill"
       onClick={() => {
-        engine.refill();
-        SoundManager.win();
-        flash(`Free refill: ${fmt(engine.startingBalance)} credits`);
+        void engine.refillAsync().then((ok) => {
+          if (ok) {
+            SoundManager.win();
+            flash(`Free refill: ${fmt(engine.startingBalance)} credits`);
+          } else flash("Couldn't refill right now. Try again.");
+        });
       }}
     >
       Free refill
@@ -495,6 +537,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
           }}
         />
       )}
+      {engine.settleIssue && <SettleBanner engine={engine} />}
       {toast && (
         <div className="toast" role="status">
           {toast}
@@ -635,5 +678,28 @@ function HostBack({ host, compact }: { host: RouletteHost; compact?: boolean }) 
         )}
       </span>
     </button>
+  );
+}
+
+/** Shown while a banked round's payout is not confirmed by the wallet (or was refused for good). */
+function SettleBanner({ engine }: { engine: GameEngine }) {
+  const i = engine.settleIssue!;
+  if (!i.retryable)
+    return (
+      <div className="settle-banner bad" role="alert" data-testid="settle-banner" data-state="failed">
+        <span>This round couldn't be settled: the casino wallet no longer has it ({i.reason}). Check History in the lobby.</span>
+        <button type="button" onClick={() => engine.dismissSettleIssue()} data-testid="settle-dismiss">
+          OK
+        </button>
+      </div>
+    );
+  return (
+    <div className="settle-banner" role="status" aria-live="polite" data-testid="settle-banner" data-state={i.autoRetry ? 'retrying' : 'stuck'}>
+      <span className="settle-spin" aria-hidden />
+      <span>{i.autoRetry ? `Settling your round… (retry ${i.attempts})` : "Couldn't save this round's result yet. Your round is safe and will pay once."}</span>
+      <button type="button" onClick={() => void engine.retrySettle()} data-testid="settle-retry">
+        Retry
+      </button>
+    </div>
   );
 }

@@ -352,3 +352,12 @@ input, select { font: inherit; }
 .host-back { background: transparent; border: 0; padding: 4px 6px 4px 0; display: flex; align-items: center; gap: 6px; }
 .host-back-arrow { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--slate); font-size: 20px; line-height: 1; padding-bottom: 2px; }
 .host-back .brand-name.sm { display: inline; }
+
+/* Settle banner: a round's payout is not confirmed by the casino wallet yet (hub mode only). */
+.settle-banner { position: fixed; left: 50%; bottom: calc(16px + var(--sab)); transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 24px)); background: #0f212e; border: 1px solid var(--gold); color: var(--text); padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.35; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55); }
+.settle-banner.bad { border-color: var(--red); }
+.settle-banner button { flex: none; background: var(--green); color: #05210a; border: 0; border-radius: 6px; padding: 7px 12px; font-weight: 700; font-size: 13px; cursor: pointer; }
+.settle-banner.bad button { background: var(--slate-hi); color: var(--text); }
+.settle-spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--gold); border-top-color: transparent; animation: settle-rot 0.9s linear infinite; }
+@keyframes settle-rot { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .settle-spin { animation: none; border-top-color: var(--gold); opacity: 0.7; } }
