@@ -1,0 +1,572 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { GameEngine, fmt, colorOf, type Settlement, type SaveData, type AutoConfig } from './engine';
+import { RouletteWheel, type WheelHandle } from './components/RouletteWheel';
+import { BettingTable } from './components/BettingTable';
+import { BettingControls, ChipCarousel, TotalAmount } from './components/BettingControls';
+import { ManualMode, PlayButton } from './components/ManualMode';
+import { AutoMode } from './components/AutoMode';
+import { SpinHistory } from './components/SpinHistory';
+import { StatisticsPanel } from './components/StatisticsPanel';
+import { SettingsPanel } from './components/SettingsPanel';
+import { WinEffects, type FxHandle } from './components/WinEffects';
+import { TableZoom, ZOOMS } from './components/TableZoom';
+import { SoundManager } from './audio/SoundManager';
+import { loadSettings, saveSettings, forcedResultsFromUrl, SAVE_KEY, type Settings } from './game/settings';
+import { loadJSON, saveJSON } from './game/storage';
+import { useCountUp } from './game/useCountUp';
+
+type Mode = 'manual' | 'auto';
+
+interface WinPop {
+  id: number;
+  result: number;
+  net: number;
+  ret: number;
+  mult: number;
+  big: boolean;
+}
+
+const DISCLAIMER = 'Virtual credits only. No monetary value. Not real gambling.';
+
+function useMedia(q: string) {
+  const get = () => {
+    try {
+      return window.matchMedia(q).matches;
+    } catch {
+      return false;
+    }
+  };
+  const [m, setM] = useState(get);
+  useEffect(() => {
+    const mq = window.matchMedia(q);
+    const f = () => setM(mq.matches);
+    mq.addEventListener('change', f);
+    return () => mq.removeEventListener('change', f);
+  }, [q]);
+  return m;
+}
+
+export default function App() {
+  const [settings, setSettingsState] = useState<Settings>(loadSettings);
+  const engine = useMemo(
+    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(SAVE_KEY), forcedResults: forcedResultsFromUrl() }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  useSyncExternalStore(
+    (f) => engine.subscribe(f),
+    () => engine.version,
+  );
+  const wheel = useRef<WheelHandle>(null);
+  const fx = useRef<FxHandle>(null);
+  const [mode, setMode] = useState<Mode>('manual');
+  const [spinning, setSpinning] = useState(false);
+  const [settled, setSettled] = useState<Settlement | null>(null);
+  const [pop, setPop] = useState<WinPop | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [showStats, setShowStats] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [shake, setShake] = useState(false);
+  const [, forceAuto] = useState(0);
+  const roundLock = useRef(false);
+  const desktop = useMedia('(min-width: 760px) and (orientation: landscape)');
+
+  const setSettings = useCallback((s: Settings) => {
+    setSettingsState(s);
+    saveSettings(s);
+  }, []);
+
+  // Sound settings
+  useEffect(() => {
+    SoundManager.setVolume(settings.volume);
+    SoundManager.setMuted(settings.muted);
+  }, [settings.volume, settings.muted]);
+  useEffect(() => {
+    engine.setStartingBalance(settings.startingBalance);
+  }, [engine, settings.startingBalance]);
+
+  // Unlock audio on first gesture.
+  useEffect(() => {
+    const u = () => SoundManager.unlock();
+    window.addEventListener('pointerdown', u, { capture: true });
+    window.addEventListener('keydown', u, { capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', u, { capture: true });
+      window.removeEventListener('keydown', u, { capture: true });
+    };
+  }, []);
+
+  // Persist after every change.
+  useEffect(() => {
+    const off = engine.subscribe(() => saveJSON(SAVE_KEY, engine.serialize()));
+    return () => {
+      off();
+    };
+  }, [engine]);
+  useEffect(() => {
+    saveJSON(SAVE_KEY, engine.serialize());
+  }, [engine]);
+
+  const flash = useCallback((msg: string) => {
+    setToast(msg);
+    window.clearTimeout((flash as any)._t);
+    (flash as any)._t = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const speed = settings.reducedMotion ? 'reduced' : settings.fastSpin ? 'fast' : 'normal';
+
+  /** Runs exactly one round. Returns the settlement, or null if it could not start. */
+  const playRound = useCallback(async (): Promise<Settlement | null> => {
+    if (roundLock.current || engine.phase !== 'idle') return null;
+    const r = engine.startRound();
+    if (!r.ok) {
+      flash(r.reason === 'empty' ? 'Place a bet first' : r.reason === 'insufficient' ? 'Not enough credits for these bets' : 'Round in progress');
+      return null;
+    }
+    roundLock.current = true;
+    setSpinning(true);
+    setSettled(null);
+    setPop(null);
+    try {
+      await wheel.current!.spin(r.result, speed);
+    } catch {
+      /* wheel busy: cannot happen with the lock */
+    }
+    const s = engine.finishRound();
+    roundLock.current = false;
+    setSpinning(false);
+    if (!s) return null;
+    setSettled(s);
+    SoundManager.reveal();
+    const big = s.totalReturn >= s.totalStake * 10 && s.net > 0;
+    if (s.totalReturn > 0) {
+      setPop({ id: Date.now(), result: s.result, net: s.net, ret: s.totalReturn, mult: s.totalReturn / s.totalStake, big });
+      window.setTimeout(() => (big ? SoundManager.bigWin() : SoundManager.win()), 120);
+      if (big && !settings.reducedMotion) {
+        fx.current?.burst(90);
+        setShake(true);
+        window.setTimeout(() => setShake(false), 700);
+      }
+    } else {
+      setPop({ id: Date.now(), result: s.result, net: s.net, ret: 0, mult: 0, big: false });
+      SoundManager.lose();
+    }
+    return s;
+  }, [engine, flash, speed, settings.reducedMotion]);
+
+  // Auto mode loop: one round at a time, decision after each settled round.
+  const autoRunning = useRef(false);
+  const runAuto = useCallback(async () => {
+    if (autoRunning.current) return;
+    autoRunning.current = true;
+    const a = engine.auto;
+    try {
+      for (;;) {
+        const d = a.decide(engine.balance, engine.tableTotal);
+        forceAuto((x) => x + 1);
+        if (!d.go) break;
+        const s = await playRound();
+        if (!s) {
+          a.requestStop('user');
+          a.decide(engine.balance, engine.tableTotal);
+          break;
+        }
+        a.roundSettled(s.net);
+        forceAuto((x) => x + 1);
+        await new Promise((res) => window.setTimeout(res, settings.fastSpin || settings.reducedMotion ? 350 : 900));
+      }
+    } finally {
+      autoRunning.current = false;
+      forceAuto((x) => x + 1);
+    }
+  }, [engine, playRound, settings.fastSpin, settings.reducedMotion]);
+
+  const startAuto = () => {
+    if (engine.tableTotal <= 0) return flash('Place bets on the table first');
+    if (engine.tableTotal > engine.balance) return flash('Not enough credits for these bets');
+    engine.auto.start(settings.auto);
+    void runAuto();
+  };
+  const stopAuto = () => {
+    engine.auto.requestStop('user');
+    forceAuto((x) => x + 1);
+  };
+
+  // Stop auto when the tab is hidden (if enabled).
+  useEffect(() => {
+    const f = () => {
+      if (document.hidden && engine.auto.active && engine.auto.cfg.pauseWhenHidden) {
+        engine.auto.requestStop('hidden');
+        forceAuto((x) => x + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', f);
+    return () => document.removeEventListener('visibilitychange', f);
+  }, [engine]);
+
+  const locked = spinning || engine.phase !== 'idle' || engine.auto.active;
+
+  const onBet = useCallback(
+    (id: string) => {
+      if (locked) return;
+      const r = engine.place(id, settings.chip);
+      if (r.ok) {
+        SoundManager.chipPlace();
+        setSettled(null);
+      } else if (r.reason === 'insufficient') flash('Not enough credits');
+    },
+    [engine, settings.chip, locked, flash],
+  );
+  const op = (fn: () => { ok: boolean; reason?: string }, sound: 'place' | 'remove' | 'click', fail?: string) => {
+    if (locked) return;
+    const r = fn();
+    if (r.ok) {
+      setSettled(null);
+      if (sound === 'place') SoundManager.chipPlace();
+      else if (sound === 'remove') SoundManager.chipRemove();
+      else SoundManager.click();
+    } else if (fail && r.reason === 'insufficient') flash(fail);
+  };
+  const onUndo = () => op(() => engine.undo(), 'remove');
+  const onClear = () => op(() => engine.clear(), 'remove');
+  const onHalf = () => op(() => engine.half(), 'remove');
+  const onDouble = () => op(() => engine.double(), 'place', 'Not enough credits to double');
+  const onRepeat = () => op(() => engine.repeat(), 'place', 'Not enough credits to repeat');
+  const onRebetSpin = () => {
+    if (locked) return;
+    if (engine.tableTotal === 0 || !sameBets(engine.slip.current, engine.lastBets)) {
+      const r = engine.repeat();
+      if (!r.ok) return flash(r.reason === 'insufficient' ? 'Not enough credits to rebet' : 'No previous bet');
+    }
+    SoundManager.chipPlace();
+    void playRound();
+  };
+  const onPlay = () => {
+    SoundManager.click();
+    if (mode === 'auto') return engine.auto.active ? stopAuto() : startAuto();
+    void playRound();
+  };
+
+  // Keyboard: space = play, ctrl/cmd+z = undo
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        onPlayRef.current();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+        e.preventDefault();
+        onUndoRef.current();
+      }
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  const onPlayRef = useRef(onPlay);
+  onPlayRef.current = onPlay;
+  const onUndoRef = useRef(onUndo);
+  onUndoRef.current = onUndo;
+
+  // Test/debug hook (read-only in production; engine exposed only in dev/test builds).
+  useEffect(() => {
+    const hook: any = {
+      ballNumber: () => wheel.current?.ballNumber() ?? null,
+      isSpinning: () => !!wheel.current?.isSpinning() || roundLock.current,
+      state: () => ({
+        balance: engine.balance,
+        table: { ...engine.slip.current },
+        total: engine.tableTotal,
+        phase: engine.phase,
+        last: engine.lastSettlement,
+        history: engine.history.last(50),
+        auto: { active: engine.auto.active, played: engine.auto.played, lastStop: engine.auto.lastStop },
+      }),
+    };
+    if (import.meta.env.DEV || import.meta.env.MODE === 'test') hook.engine = engine;
+    (window as any).__RR = hook;
+  }, [engine]);
+
+  const balance = useCountUp(engine.balance, 900, !settings.reducedMotion);
+  const lastResult = settled?.result ?? (spinning ? null : engine.history.last(1)[0] ?? null);
+  const winning = settled ? settled.result : null;
+  const winningBets = settled?.winningBetIds ?? EMPTY;
+  const total = engine.tableTotal;
+  const autoActive = engine.auto.active;
+  const playLabel = mode === 'auto' ? (autoActive ? (engine.auto.stopRequested ? 'Stopping…' : 'Stop Autobet') : 'Start Autobet') : spinning ? 'Spinning…' : 'Play';
+  const playDisabled = mode === 'auto' ? (!autoActive && (spinning || total === 0)) || (autoActive && !!engine.auto.stopRequested) : spinning || total === 0;
+
+  const modeTabs = (
+    <div className="mode-toggle" role="tablist">
+      {(['manual', 'auto'] as const).map((m) => (
+        <button
+          key={m}
+          type="button"
+          role="tab"
+          aria-selected={mode === m}
+          className={mode === m ? 'on' : ''}
+          disabled={autoActive || spinning}
+          onClick={() => {
+            SoundManager.click();
+            setMode(m);
+          }}
+          data-testid={`mode-${m}`}
+        >
+          {m === 'manual' ? 'Manual' : 'Auto'}
+        </button>
+      ))}
+    </div>
+  );
+
+  const autoPanel = mode === 'auto' && (
+    <AutoMode
+      cfg={settings.auto}
+      onCfg={(auto: AutoConfig) => setSettings({ ...settings, auto })}
+      active={autoActive}
+      played={engine.auto.played}
+      net={engine.auto.net}
+      lastStop={engine.auto.lastStop}
+    />
+  );
+
+  const refill = engine.canRefill && (
+    <button
+      type="button"
+      className="refill-btn"
+      data-testid="refill"
+      onClick={() => {
+        engine.refill();
+        SoundManager.win();
+        flash(`Free refill: ${fmt(engine.startingBalance)} credits`);
+      }}
+    >
+      Free refill
+    </button>
+  );
+
+  const balancePill = (
+    <div className="balance-pill" title={DISCLAIMER}>
+      <span className="coin">◆</span>
+      <span className="bal" data-testid="balance" data-value={engine.balance}>
+        {fmt(balance)}
+      </span>
+      {refill}
+    </div>
+  );
+
+  const iconButtons = (
+    <div className="top-icons">
+      <button type="button" className="icon-btn" aria-label="Statistics" onClick={() => setShowStats(true)}>
+        📊
+      </button>
+      <button type="button" className="icon-btn" aria-label={settings.muted ? 'Unmute' : 'Mute'} data-testid="mute" onClick={() => setSettings({ ...settings, muted: !settings.muted })}>
+        {settings.muted ? '🔇' : '🔊'}
+      </button>
+      <button type="button" className="icon-btn" aria-label="Settings" data-testid="open-settings" onClick={() => setShowSettings(true)}>
+        ⚙︎
+      </button>
+    </div>
+  );
+
+  const resultBox = (
+    <div className={`result-box ${lastResult == null ? '' : colorOf(lastResult)} ${settled ? 'pop' : ''}`} data-testid="result-box" key={settled ? `r${engine.history.data.spins}` : 'idle'}>
+      {lastResult ?? ''}
+    </div>
+  );
+
+  const winPop = pop && (
+    <div className={`win-pop ${pop.ret > 0 ? 'won' : 'lost'} ${pop.big ? 'big' : ''}`} key={pop.id} data-testid="win-pop">
+      {pop.ret > 0 ? (
+        <>
+          <span className="mult">{pop.mult.toFixed(2)}×</span>
+          <span className="amt">
+            <span className="coin">◆</span> {fmt(pop.ret)}
+          </span>
+          {pop.big && <span className="bigtag">BIG WIN</span>}
+        </>
+      ) : (
+        <span className="amt">No win · {pop.result}</span>
+      )}
+    </div>
+  );
+
+  const wheelArea = (
+    <div className={`wheel-area ${spinning && !settings.reducedMotion ? 'zoom' : ''}`}>
+      {resultBox}
+      <div className="wheel-holder">
+        <RouletteWheel ref={wheel} highlight={winning} initialResult={engine.history.last(1)[0] ?? null} />
+        {winPop}
+      </div>
+    </div>
+  );
+
+  const table = (
+    <div className="table-area">
+      <TableZoom zoom={zoom} setZoom={setZoom}>
+        <BettingTable bets={engine.slip.current} locked={locked} winning={winning} winningBets={winningBets} onBet={onBet} zoom={zoom} />
+      </TableZoom>
+      <div className="under-table">
+        <button type="button" className="text-btn" onClick={onUndo} disabled={locked || !engine.slip.canUndo} data-testid="undo">
+          ↶ Undo
+        </button>
+        {!desktop && (
+          <div className="zoom-btns">
+            <button type="button" className="icon-btn small" aria-label="Zoom out" onClick={() => setZoom(ZOOMS[Math.max(0, ZOOMS.findIndex((z) => z >= zoom) - 1)] ?? 1)} disabled={zoom <= 1}>
+              −
+            </button>
+            <span className="muted small">{zoom.toFixed(1)}×</span>
+            <button type="button" className="icon-btn small" aria-label="Zoom in" data-testid="zoom-in" onClick={() => setZoom(ZOOMS.find((z) => z > zoom + 0.01) ?? 2.5)} disabled={zoom >= 2.5}>
+              +
+            </button>
+          </div>
+        )}
+        <button type="button" className="text-btn" onClick={onClear} disabled={locked || engine.slip.isEmpty} data-testid="clear">
+          Clear ⟲
+        </button>
+      </div>
+    </div>
+  );
+
+  const playBtn = <PlayButton label={playLabel} onClick={onPlay} disabled={playDisabled} variant={mode === 'auto' && autoActive ? 'stop' : 'play'} />;
+  const manualExtras = mode === 'manual' && <ManualMode canRepeat={!!engine.lastBets} onRepeat={onRepeat} onRebetSpin={onRebetSpin} locked={locked} />;
+
+  const modals = (
+    <>
+      {showStats && (
+        <StatisticsPanel
+          history={engine.history}
+          onClose={() => setShowStats(false)}
+          onReset={() => {
+            engine.history.reset();
+            engine.emit();
+          }}
+        />
+      )}
+      {showSettings && (
+        <SettingsPanel
+          s={settings}
+          onChange={setSettings}
+          onClose={() => setShowSettings(false)}
+          locked={locked}
+          onResetAll={() => {
+            engine.resetAll();
+            setSettled(null);
+            flash('Credits and stats reset');
+          }}
+        />
+      )}
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+    </>
+  );
+
+  if (desktop) {
+    return (
+      <div className={`app desktop ${shake ? 'shake' : ''}`}>
+        <aside className="sidebar">
+          {modeTabs}
+          <BettingControls denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} total={total} onHalf={onHalf} onDouble={onDouble} locked={locked} />
+          {playBtn}
+          {manualExtras}
+          {autoPanel}
+          <div className="side-spacer" />
+          <div className="side-foot">
+            <div className="sound-row">
+              <button type="button" className="icon-btn small" onClick={() => setSettings({ ...settings, muted: !settings.muted })} aria-label="Mute">
+                {settings.muted ? '🔇' : '🔊'}
+              </button>
+              <input type="range" min={0} max={1} step={0.05} value={settings.muted ? 0 : settings.volume} aria-label="Volume" onChange={(e) => setSettings({ ...settings, volume: parseFloat(e.target.value), muted: false })} />
+            </div>
+            <label className="check small">
+              <input type="checkbox" checked={settings.fastSpin} onChange={(e) => setSettings({ ...settings, fastSpin: e.target.checked })} /> Fast spin
+            </label>
+            <p className="disclaimer">{DISCLAIMER}</p>
+          </div>
+        </aside>
+        <main className="main">
+          <header className="topbar">
+            <Brand />
+            {balancePill}
+            {iconButtons}
+          </header>
+          {wheelArea}
+          <SpinHistory results={engine.history.last(50)} onOpenStats={() => setShowStats(true)} />
+          {table}
+        </main>
+        <WinEffects ref={fx} />
+        {modals}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`app mobile ${shake ? 'shake' : ''} ${controlsOpen ? 'controls-open' : ''}`}>
+      <header className="topbar">
+        <Brand compact />
+        {balancePill}
+        {iconButtons}
+      </header>
+      {wheelArea}
+      <SpinHistory results={engine.history.last(50)} onOpenStats={() => setShowStats(true)} />
+      {table}
+      <div className="bottom-dock">
+        <button type="button" className="dock-handle" onClick={() => setControlsOpen(!controlsOpen)} aria-expanded={controlsOpen} data-testid="controls-toggle">
+          <span>
+            {mode === 'auto' ? 'Auto' : 'Manual'} · Bet <b>{fmt(total)}</b>
+          </span>
+          <span className="chev">{controlsOpen ? '▾' : '▴'}</span>
+        </button>
+        {controlsOpen && (
+          <div className="dock-panel">
+            {modeTabs}
+            <TotalAmount total={total} onHalf={onHalf} onDouble={onDouble} disabled={locked} />
+            {manualExtras}
+            {autoPanel}
+            <p className="disclaimer">{DISCLAIMER}</p>
+          </div>
+        )}
+        <div className="dock-row">
+          <ChipCarousel denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} />
+          {playBtn}
+        </div>
+        {!controlsOpen && <p className="disclaimer tiny">{DISCLAIMER}</p>}
+      </div>
+      <WinEffects ref={fx} />
+      {modals}
+    </div>
+  );
+}
+
+const EMPTY: string[] = [];
+
+function sameBets(a: Record<string, number>, b: Record<string, number> | null) {
+  if (!b) return false;
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+}
+
+function Brand({ compact }: { compact?: boolean }) {
+  return (
+    <div className="brand">
+      <svg viewBox="0 0 32 32" width={compact ? 22 : 26} height={compact ? 22 : 26} aria-hidden>
+        <circle cx="16" cy="16" r="15" fill="#0f212e" stroke="#f2b10c" strokeWidth="2" />
+        <path d="M8 20 L9.5 11 L13 15 L16 9 L19 15 L22.5 11 L24 20 Z" fill="#f2b10c" />
+        <rect x="8" y="21" width="16" height="2.6" rx="1" fill="#f2b10c" />
+      </svg>
+      {!compact && (
+        <span className="brand-name">
+          Royale <b>Roulette</b>
+        </span>
+      )}
+      {compact && (
+        <span className="brand-name sm">
+          Royale <b>Roulette</b>
+        </span>
+      )}
+    </div>
+  );
+}
