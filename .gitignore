@@ -4,3 +4,4 @@ dist-test
 shots/*.tmp
 __pycache__
 shots/
+__pycache__/
