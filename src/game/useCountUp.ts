@@ -15,7 +15,8 @@ export function useCountUp(target: number, ms = 900, enabled = true) {
     }
     from.current = cur.current;
     const start = performance.now();
-    const step = (now: number) => {
+    const step = () => {
+      const now = performance.now();
       const u = Math.min(1, (now - start) / ms);
       const e = 1 - Math.pow(1 - u, 3);
       const val = Math.round(from.current + (target - from.current) * e);

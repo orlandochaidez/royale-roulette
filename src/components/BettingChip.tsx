@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { chipBreakdown, chipColor, chipLabel } from '../engine';
 
+const fontScale = (n: number) => (n <= 2 ? 0.34 : n === 3 ? 0.29 : n === 4 ? 0.24 : 0.2);
+
 /** A chip graphic. `value` picks the color; `label` overrides the text. */
 export function ChipFace({ value, label, size, selected, className = '' }: { value: number; label?: string; size: number; selected?: boolean; className?: string }) {
   const c = chipColor(value);
   return (
     <span
       className={`chip-face ${selected ? 'sel' : ''} ${className}`}
-      style={{ width: size, height: size, ['--cb' as any]: c.base, ['--ce' as any]: c.edge, color: c.text, fontSize: Math.max(7, size * (label && label.length > 4 ? 0.26 : 0.32)) }}
+      style={{ width: size, height: size, ['--cb' as any]: c.base, ['--ce' as any]: c.edge, color: c.text, fontSize: Math.max(6, size * fontScale((label ?? chipLabel(value)).length)) }}
     >
       <span className="chip-inner">{label ?? chipLabel(value)}</span>
     </span>

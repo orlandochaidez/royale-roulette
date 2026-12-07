@@ -72,6 +72,7 @@ export default function App() {
   const [, forceAuto] = useState(0);
   const roundLock = useRef(false);
   const desktop = useMedia('(min-width: 760px) and (orientation: landscape)');
+  const coarse = useMedia('(pointer: coarse)');
 
   const setSettings = useCallback((s: Settings) => {
     setSettingsState(s);
@@ -132,7 +133,7 @@ export default function App() {
     try {
       await wheel.current!.spin(r.result, speed);
     } catch {
-      /* wheel busy: cannot happen with the lock */
+      /* wheel busy: cannot happen with the round lock */
     }
     const s = engine.finishRound();
     roundLock.current = false;
@@ -253,6 +254,12 @@ export default function App() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') return;
+      if (e.key === 'Escape') {
+        setShowStats(false);
+        setShowSettings(false);
+        return;
+      }
+      if (showModalRef.current) return;
       if (e.code === 'Space') {
         e.preventDefault();
         onPlayRef.current();
@@ -264,6 +271,8 @@ export default function App() {
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, []);
+  const showModalRef = useRef(false);
+  showModalRef.current = showStats || showSettings;
   const onPlayRef = useRef(onPlay);
   onPlayRef.current = onPlay;
   const onUndoRef = useRef(onUndo);
@@ -376,7 +385,7 @@ export default function App() {
   );
 
   const winPop = pop && (
-    <div className={`win-pop ${pop.ret > 0 ? 'won' : 'lost'} ${pop.big ? 'big' : ''}`} key={pop.id} data-testid="win-pop">
+    <div className={`win-pop ${pop.ret > 0 ? 'won' : 'lost'} ${pop.ret > 0 && pop.net < 0 ? 'partial' : ''} ${pop.big ? 'big' : ''}`} key={pop.id} data-testid="win-pop">
       {pop.ret > 0 ? (
         <>
           <span className="mult">{pop.mult.toFixed(2)}×</span>
@@ -410,7 +419,7 @@ export default function App() {
         <button type="button" className="text-btn" onClick={onUndo} disabled={locked || !engine.slip.canUndo} data-testid="undo">
           ↶ Undo
         </button>
-        {!desktop && (
+        {(!desktop || coarse) && (
           <div className="zoom-btns">
             <button type="button" className="icon-btn small" aria-label="Zoom out" onClick={() => setZoom(ZOOMS[Math.max(0, ZOOMS.findIndex((z) => z >= zoom) - 1)] ?? 1)} disabled={zoom <= 1}>
               −
@@ -493,9 +502,13 @@ export default function App() {
             {balancePill}
             {iconButtons}
           </header>
-          {wheelArea}
-          <SpinHistory results={engine.history.last(50)} onOpenStats={() => setShowStats(true)} />
-          {table}
+          <div className="stage">
+            {wheelArea}
+            <div className="table-col">
+              <SpinHistory results={engine.history.last(50)} onOpenStats={() => setShowStats(true)} />
+              {table}
+            </div>
+          </div>
         </main>
         <WinEffects ref={fx} />
         {modals}

@@ -163,7 +163,7 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
     ballRel: initialResult == null ? null as number | null : angleForNumber(initialResult),
     ballK: initialResult == null ? 1 : 0, // 1 track, 0 pocket
     plan: null as SpinPlan | null,
-    planStart: 0,
+    planT: 0, // elapsed spin time, advanced per frame with a clamp so clock jumps cannot skip the animation
     startK: 1,
     bounces: [] as number[],
     landed: false,
@@ -181,12 +181,11 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
       const s = st.current;
       if (s.plan) return Promise.reject(new Error('already spinning'));
       const rel0 = s.ballRel ?? s.ballAbs - s.wheel;
-      const now = performance.now();
       // jitter is cosmetic duration/lap variation from crypto; it does not affect the decided result.
       const jb = new Uint32Array(1);
       crypto.getRandomValues(jb);
       s.plan = makeSpinPlan({ result, wheel0: s.wheel, ballRel0: rel0, speed, jitter: jb[0] / 2 ** 32 });
-      s.planStart = now;
+      s.planT = 0;
       s.startK = s.ballK;
       s.bounces = bounceTimes(s.plan);
       s.landed = false;
@@ -196,7 +195,7 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
     ballNumber() {
       const s = st.current;
       if (s.ballRel == null && !s.plan) return null;
-      const t = performance.now() - s.planStart;
+      const t = s.planT;
       if (s.plan) return numberUnderBall(ballAbsAt(s.plan, t), wheelAngleAt(s.plan, t));
       return numberUnderBall(s.wheel + (s.ballRel as number), s.wheel);
     },
@@ -224,7 +223,9 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
     resize();
     let raf = 0;
     s.last = performance.now();
-    const frame = (now: number) => {
+    // performance.now() rather than the rAF timestamp: some browsers' rAF clocks are not aligned with it.
+    const frame = () => {
+      const now = performance.now();
       raf = requestAnimationFrame(frame);
       const dt = Math.min(100, now - s.last);
       s.last = now;
@@ -232,7 +233,8 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
       let k: number;
       if (s.plan) {
         const p = s.plan;
-        const t = now - s.planStart;
+        s.planT += dt;
+        const t = s.planT;
         s.wheel = wheelAngleAt(p, t);
         ballAbs = ballAbsAt(p, t);
         k = ballRadiusAt(p, t);

@@ -58,8 +58,8 @@ export const BettingTable = memo(function BettingTable({ bets, locked, winning, 
   }, [zoom]);
   const hl = useMemo(() => new Set(hover ? getBet(hover).numbers : []), [hover]);
   const winSet = useMemo(() => new Set(winningBets), [winningBets]);
-  const chipSize = Math.max(16, Math.min(40, cell * 0.72));
-  const zoneChip = Math.max(14, Math.min(34, cell * 0.6));
+  const chipSize = Math.max(20, Math.min(40, cell * 0.72));
+  const zoneChip = Math.max(18, Math.min(34, cell * 0.6));
 
   const hov = (id: string) => ({
     onPointerEnter: (e: React.PointerEvent) => e.pointerType === 'mouse' && setHover(id),

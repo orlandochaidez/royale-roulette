@@ -19,7 +19,8 @@ export const WinEffects = forwardRef<FxHandle>(function WinEffects(_, ref) {
     if (!c) return;
     const g = c.getContext('2d')!;
     let last = performance.now();
-    const step = (now: number) => {
+    const step = () => {
+      const now = performance.now();
       const dt = Math.min(40, now - last) / 16.67;
       last = now;
       const dpr = c.width / c.clientWidth || 1;
