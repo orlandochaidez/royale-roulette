@@ -347,3 +347,8 @@ input, select { font: inherit; }
   .freq-n, .freq-c { font-size: 9px; }
 }
 .app.mobile .wheel-holder { width: min(94cqw, 100cqh); height: min(94cqw, 100cqh); }
+
+/* Back-to-lobby button when hosted by the Royale Casino hub (unused standalone). */
+.host-back { background: transparent; border: 0; padding: 4px 6px 4px 0; display: flex; align-items: center; gap: 6px; }
+.host-back-arrow { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--slate); font-size: 20px; line-height: 1; padding-bottom: 2px; }
+.host-back .brand-name.sm { display: inline; }

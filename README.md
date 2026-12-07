@@ -49,4 +49,23 @@ python3 tests/e2e_prod.py                         # smoke test of production dis
 (`import.meta.env.DEV || MODE === 'test'`). The production build strips this code; `?result` does nothing there.
 In dev/test builds `window.__RR.engine` is also exposed; production exposes only read-only `window.__RR.state()` / `ballNumber()`.
 
+### Deeper audit
+```
+python3 tests/audit.py [desk|a360|a412]
+```
+Clicks all 157 hit zones and checks full-table payouts against an independent Python payout model (results 17, 0, 26),
+rapid-click / Space spam (one round only), second `finishRound` pays nothing, big-win FX, AudioContext unlocked by the
+first click, refresh mid-round (settled once), settings panel + Escape, reduced motion, tab-hidden auto stop, free refill,
+frame times, Android 360x800 / 412x915 layouts and two-finger pinch zoom (real touch events).
+
+## Inside the Royale Casino hub
+`App` takes an optional `host` prop. Standalone (`main.tsx`) passes none and nothing changes. The casino hub
+(`../royale-casino`) imports this same source and passes a host whose `bank` is its shared wallet:
+- `GameEngine({ bank })`: credits move only through `bank.begin` (stake reserved and the round, with its already-drawn
+  result, persisted as pending before the spin is shown) and `bank.settle` (idempotent per round id). `beginRound()` /
+  `completeRound()` are the async round calls for both modes; the sync `startRound()` refuses in bank mode.
+- `payoutForRound(meta)` is the pure function the hub uses to settle a round a reload interrupted.
+- Saves go under the host's `storagePrefix`, so hub play never touches the standalone save.
+- The hub's sound / reduced motion / fast mode settings are applied on top; the brand becomes a "‹ Lobby" button.
+
 `docs/` holds the built game for GitHub Pages.

@@ -34,9 +34,9 @@ export function defaultSettings(): Settings {
   };
 }
 
-export function loadSettings(): Settings {
+export function loadSettings(key: string = SETTINGS_KEY): Settings {
   const d = defaultSettings();
-  const s = loadJSON<Partial<Settings>>(SETTINGS_KEY);
+  const s = loadJSON<Partial<Settings>>(key);
   if (!s) return d;
   const denoms = Array.isArray(s.denoms) ? s.denoms.filter((v) => Number.isSafeInteger(v) && v > 0).sort((a, b) => a - b) : d.denoms;
   const out: Settings = {
@@ -50,7 +50,7 @@ export function loadSettings(): Settings {
   return out;
 }
 
-export const saveSettings = (s: Settings) => saveJSON(SETTINGS_KEY, s);
+export const saveSettings = (s: Settings, key: string = SETTINGS_KEY) => saveJSON(key, s);
 
 /** `?result=N` or `?result=N,M,...` forces outcomes. Only honoured in dev and `--mode test` builds. */
 export function forcedResultsFromUrl(): number[] {

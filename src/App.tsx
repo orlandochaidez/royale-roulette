@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { GameEngine, fmt, colorOf, type Settlement, type SaveData, type AutoConfig } from './engine';
+import { GameEngine, fmt, colorOf, type Settlement, type SaveData, type AutoConfig, type RoundBank } from './engine';
 import { RouletteWheel, type WheelHandle } from './components/RouletteWheel';
 import { BettingTable } from './components/BettingTable';
 import { BettingControls, ChipCarousel, TotalAmount } from './components/BettingControls';
@@ -11,7 +11,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { WinEffects, type FxHandle } from './components/WinEffects';
 import { TableZoom, ZOOMS } from './components/TableZoom';
 import { SoundManager } from './audio/SoundManager';
-import { loadSettings, saveSettings, forcedResultsFromUrl, SAVE_KEY, type Settings } from './game/settings';
+import { loadSettings, saveSettings, forcedResultsFromUrl, SAVE_KEY, SETTINGS_KEY, type Settings } from './game/settings';
 import { loadJSON, saveJSON } from './game/storage';
 import { useCountUp } from './game/useCountUp';
 
@@ -46,13 +46,36 @@ function useMedia(q: string) {
   return m;
 }
 
-export default function App() {
-  const [settings, setSettingsState] = useState<Settings>(loadSettings);
+/**
+ * When the game runs inside the Royale Casino hub as a native module, the hub passes a host:
+ * credits move only through its shared wallet (bank), saves use their own keys, and the
+ * hub's global sound / motion / fast-mode settings are applied on top of the game's own.
+ * Standalone play (main.tsx) passes no host and behaves exactly as before.
+ */
+export interface RouletteHost {
+  bank: RoundBank;
+  storagePrefix: string;
+  settings?: { muted?: boolean; reducedMotion?: boolean; fastSpin?: boolean };
+  onExit: () => void;
+  onFullscreen?: () => void;
+}
+
+export default function App({ host }: { host?: RouletteHost } = {}) {
+  const settingsKey = host ? `${host.storagePrefix}settings` : SETTINGS_KEY;
+  const saveKey = host ? `${host.storagePrefix}save` : SAVE_KEY;
+  const [settings, setSettingsState] = useState<Settings>(() => ({ ...loadSettings(settingsKey), ...stripUndef(host?.settings) }));
   const engine = useMemo(
-    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(SAVE_KEY), forcedResults: forcedResultsFromUrl() }),
+    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(saveKey), forcedResults: forcedResultsFromUrl(), bank: host?.bank }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+  useEffect(() => engine.attachBank(), [engine]);
+  const hm = host?.settings?.muted, hr = host?.settings?.reducedMotion, hf = host?.settings?.fastSpin;
+  useEffect(() => {
+    if (!host) return;
+    setSettingsState((prev) => ({ ...prev, ...stripUndef({ muted: hm, reducedMotion: hr, fastSpin: hf }) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hm, hr, hf]);
   useSyncExternalStore(
     (f) => engine.subscribe(f),
     () => engine.version,
@@ -76,8 +99,8 @@ export default function App() {
 
   const setSettings = useCallback((s: Settings) => {
     setSettingsState(s);
-    saveSettings(s);
-  }, []);
+    saveSettings(s, settingsKey);
+  }, [settingsKey]);
 
   // Sound settings
   useEffect(() => {
@@ -101,14 +124,14 @@ export default function App() {
 
   // Persist after every change.
   useEffect(() => {
-    const off = engine.subscribe(() => saveJSON(SAVE_KEY, engine.serialize()));
+    const off = engine.subscribe(() => saveJSON(saveKey, engine.serialize()));
     return () => {
       off();
     };
-  }, [engine]);
+  }, [engine, saveKey]);
   useEffect(() => {
-    saveJSON(SAVE_KEY, engine.serialize());
-  }, [engine]);
+    saveJSON(saveKey, engine.serialize());
+  }, [engine, saveKey]);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
@@ -121,12 +144,13 @@ export default function App() {
   /** Runs exactly one round. Returns the settlement, or null if it could not start. */
   const playRound = useCallback(async (): Promise<Settlement | null> => {
     if (roundLock.current || engine.phase !== 'idle') return null;
-    const r = engine.startRound();
+    roundLock.current = true;
+    const r = await engine.beginRound();
     if (!r.ok) {
+      roundLock.current = false;
       flash(r.reason === 'empty' ? 'Place a bet first' : r.reason === 'insufficient' ? 'Not enough credits for these bets' : 'Round in progress');
       return null;
     }
-    roundLock.current = true;
     setSpinning(true);
     setSettled(null);
     setPop(null);
@@ -135,7 +159,7 @@ export default function App() {
     } catch {
       /* wheel busy: cannot happen with the round lock */
     }
-    const s = engine.finishRound();
+    const s = await engine.completeRound();
     roundLock.current = false;
     setSpinning(false);
     if (!s) return null;
@@ -253,12 +277,13 @@ export default function App() {
   // Keyboard: space = play, ctrl/cmd+z = undo
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') return;
+      // Escape closes a panel even while focus sits on one of its inputs (checkbox, slider, select).
       if (e.key === 'Escape') {
         setShowStats(false);
         setShowSettings(false);
         return;
       }
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') return;
       if (showModalRef.current) return;
       if (e.code === 'Space') {
         e.preventDefault();
@@ -375,6 +400,11 @@ export default function App() {
       <button type="button" className="icon-btn" aria-label="Settings" data-testid="open-settings" onClick={() => setShowSettings(true)}>
         ⚙︎
       </button>
+      {host?.onFullscreen && (
+        <button type="button" className="icon-btn" aria-label="Full screen" data-testid="hub-fullscreen" onClick={host.onFullscreen}>
+          ⛶
+        </button>
+      )}
     </div>
   );
 
@@ -498,7 +528,7 @@ export default function App() {
         </aside>
         <main className="main">
           <header className="topbar">
-            <Brand />
+            {host ? <HostBack host={host} /> : <Brand />}
             {balancePill}
             {iconButtons}
           </header>
@@ -519,7 +549,7 @@ export default function App() {
   return (
     <div className={`app mobile ${shake ? 'shake' : ''} ${controlsOpen ? 'controls-open' : ''}`}>
       <header className="topbar">
-        <Brand compact />
+        {host ? <HostBack host={host} compact /> : <Brand compact />}
         {balancePill}
         {iconButtons}
       </header>
@@ -581,5 +611,29 @@ function Brand({ compact }: { compact?: boolean }) {
         </span>
       )}
     </div>
+  );
+}
+
+function stripUndef<T extends object>(o: T | undefined): Partial<T> {
+  const out: Partial<T> = {};
+  if (!o) return out;
+  for (const [k, v] of Object.entries(o)) if (v !== undefined) (out as any)[k] = v;
+  return out;
+}
+
+function HostBack({ host, compact }: { host: RouletteHost; compact?: boolean }) {
+  return (
+    <button type="button" className="brand host-back" onClick={host.onExit} data-testid="hub-home" aria-label="Back to the casino lobby">
+      <span className="host-back-arrow" aria-hidden>
+        ‹
+      </span>
+      <span className={`brand-name ${compact ? 'sm' : ''}`}>
+        {compact ? 'Lobby' : (
+          <>
+            Royale <b>Roulette</b>
+          </>
+        )}
+      </span>
+    </button>
   );
 }
