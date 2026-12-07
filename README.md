@@ -65,6 +65,14 @@ frame times, Android 360x800 / 412x915 layouts and two-finger pinch zoom (real t
   result, persisted as pending before the spin is shown) and `bank.settle` (idempotent per round id). `beginRound()` /
   `completeRound()` are the async round calls for both modes; the sync `startRound()` refuses in bank mode.
 - `payoutForRound(meta)` is the pure function the hub uses to settle a round a reload interrupted.
+- `completeRound()` checks `bank.settle()` before recording the round or clearing it. On a failure (lock timeout,
+  storage error, a thrown exception) the round stays pending, the table stays locked, a "Settling…/Retry" banner
+  shows, and it retries (`SETTLE_RETRY_MS`, the Retry button, tab shown again, network back, any successful wallet
+  write). The bank settles by round id, so every retry and any reload recovery pay exactly once. A round the bank
+  reports it can never settle (`retryable: false`, e.g. its wallet was reset) releases the table with a notice.
+- `beginRound()` reports storage/lock problems as `unavailable`; if `begin` throws after possibly taking the stake, the
+  decided round is settled at once (idempotent), so nothing is stranded. `refillAsync()` resolves true only when credits
+  were actually added.
 - Saves go under the host's `storagePrefix`, so hub play never touches the standalone save.
 - The hub's sound / reduced motion / fast mode settings are applied on top; the brand becomes a "‹ Lobby" button.
 

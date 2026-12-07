@@ -35,12 +35,33 @@ export interface RoundBank {
   readonly balance: number;
   /** Take `stake` and persist the round (with its already-decided result) as pending, before the spin is shown. */
   begin(round: { roundId: string; stake: number; meta: RouletteRoundMeta }): Promise<{ ok: true } | { ok: false; reason: string }>;
-  /** Pay the round. Idempotent: a round that was already settled pays nothing again. */
-  settle(roundId: string, payout: number): Promise<{ ok: boolean; already?: boolean }>;
+  /**
+   * Pay the round. Idempotent: a round that was already settled pays nothing again (ok + already).
+   * On failure, `retryable: false` means retrying can never succeed (the bank does not know the round);
+   * anything else (lock timeout, storage error, a thrown exception) is retried.
+   */
+  settle(roundId: string, payout: number): Promise<BankSettleResult>;
   canRefill(): boolean;
   refill(): Promise<boolean>;
   subscribe(fn: () => void): () => void;
 }
+
+export type BankSettleResult = { ok: boolean; already?: boolean; reason?: string; retryable?: boolean };
+
+/** A banked round whose payout has not been confirmed by the bank yet (the round stays pending until it is). */
+export interface SettleIssue {
+  roundId: string;
+  /** Failed settle attempts so far. */
+  attempts: number;
+  reason: string;
+  /** false: the bank will never accept this round (e.g. its wallet was reset); the table is released. */
+  retryable: boolean;
+  /** An automatic retry is scheduled. */
+  autoRetry: boolean;
+}
+
+/** Automatic retry delays after a failed settle; after these, the player retries with the Retry button. */
+export const SETTLE_RETRY_MS = [400, 1000, 2500, 5000, 10000];
 
 export interface WalletLike {
   readonly balance: number;
@@ -80,7 +101,7 @@ export interface SaveData {
   startingBalance: number;
 }
 
-export type StartResult = { ok: true; result: number } | { ok: false; reason: 'busy' | 'empty' | 'insufficient' };
+export type StartResult = { ok: true; result: number } | { ok: false; reason: 'busy' | 'empty' | 'insufficient' | 'unavailable' };
 
 export class GameEngine {
   readonly wallet: WalletLike;
@@ -125,7 +146,12 @@ export class GameEngine {
   /** Re-render when the bank's balance changes (another tab, a refill). Returns the unsubscribe. */
   attachBank(): () => void {
     if (!this.bank) return () => {};
-    const off = this.bank.subscribe(() => this.emit());
+    const off = this.bank.subscribe(() => {
+      this.emit();
+      // The bank just committed a write (here or in another tab), so storage works again: retry a stuck settle.
+      // A failing retry commits nothing and so cannot trigger itself again.
+      if (this.settleIssue?.retryable && !this.settling) void this.completeRound();
+    });
     return () => {
       off();
     };
@@ -216,44 +242,123 @@ export class GameEngine {
     const result = this.drawResult();
     const roundId = newRoundId();
     let r: { ok: true } | { ok: false; reason: string };
+    let threw = false;
     try {
       r = await this.bank.begin({ roundId, stake, meta: { result, bets } });
     } catch {
-      r = { ok: false, reason: 'busy' };
+      threw = true;
+      r = { ok: false, reason: 'exception' };
     }
-    if (!r.ok) {
+    if (!r || r.ok !== true) {
+      const reason = (r as { reason?: string })?.reason ?? 'exception';
+      if (threw) {
+        // We cannot tell whether the stake was taken before the error. If it was, the round is pending in the bank
+        // with its result already decided: settle it now exactly like a reload would (settle is idempotent, and a
+        // round the bank never stored is simply refused), so no credits are ever stranded.
+        try {
+          await this.bank.settle(roundId, settle(bets, result).totalReturn);
+        } catch {
+          /* the hub's recovery settles it on the next load */
+        }
+      }
       this.phase = 'idle';
       this.emit();
-      return { ok: false, reason: r.reason === 'insufficient' ? 'insufficient' : 'busy' };
+      return { ok: false, reason: reason === 'insufficient' ? 'insufficient' : reason === 'busy' || reason === 'duplicate-round' ? 'busy' : 'unavailable' };
     }
     this.pending = { result, bets, stake, roundId };
     this.lastSettlement = null;
+    this.settleIssue = null;
     this.emit();
     return { ok: true, result };
   }
 
-  /** Async settle for both modes. With a bank, the payout is idempotent per round id. */
+  /**
+   * Async settle for both modes. With a bank, the payout is idempotent per round id, and the round is recorded and
+   * released ONLY after the bank confirms it. A failed or thrown settle keeps the round pending (table locked,
+   * `settleIssue` set) and retries automatically; `retrySettle()` retries on demand. Because the bank settles by
+   * round id, any number of retries (or a reload's recovery racing them) pays exactly once.
+   */
   async completeRound(): Promise<Settlement | null> {
     if (!this.bank) return this.finishRound();
     if (this.phase !== 'spinning' || !this.pending || !this.pending.roundId || this.settling) return null;
     this.settling = true;
+    this.clearRetryTimer();
+    const { result, bets, stake, roundId } = this.pending;
+    const wasRetry = this.settleIssue?.roundId === roundId;
+    const s = settle(bets, result);
+    let r: BankSettleResult;
     try {
-      const { result, bets, stake, roundId } = this.pending;
-      const s = settle(bets, result);
-      await this.bank.settle(roundId, s.totalReturn);
-      this.history.record(result, stake, s.totalReturn);
-      this.lastBets = bets;
-      this.lastSettlement = s;
-      this.pending = null;
-      this.phase = 'idle';
-      this.slip.resetUndo();
-      this.emit();
-      return s;
+      r = await this.bank.settle(roundId, s.totalReturn);
+    } catch (e) {
+      r = { ok: false, reason: e instanceof Error && e.message ? e.message : 'exception', retryable: true };
     } finally {
       this.settling = false;
     }
+    if (!this.pending || this.pending.roundId !== roundId) return null; // released elsewhere meanwhile
+    if (!r || r.ok !== true) {
+      const attempts = (this.settleIssue?.roundId === roundId ? this.settleIssue.attempts : 0) + 1;
+      const retryable = !r || r.retryable !== false;
+      const reason = (r && r.reason) || 'unknown';
+      if (!retryable) {
+        // The bank will never accept this round (its wallet no longer has it). Release the table without
+        // recording a win; the bank's own ledger is the record of what happened to the stake.
+        this.pending = null;
+        this.phase = 'idle';
+        this.settleIssue = { roundId, attempts, reason, retryable: false, autoRetry: false };
+        this.emit();
+        return null;
+      }
+      const delay = SETTLE_RETRY_MS[attempts - 1];
+      this.settleIssue = { roundId, attempts, reason, retryable: true, autoRetry: delay !== undefined };
+      if (delay !== undefined) this.retryTimer = setTimeout(() => void this.completeRound(), delay);
+      this.emit();
+      return null;
+    }
+    this.history.record(result, stake, s.totalReturn);
+    this.lastBets = bets;
+    this.lastSettlement = s;
+    this.pending = null;
+    this.phase = 'idle';
+    this.settleIssue = null;
+    this.slip.resetUndo();
+    this.emit();
+    if (wasRetry) this.settledListeners.forEach((f) => f(s));
+    return s;
   }
   private settling = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private settledListeners = new Set<(s: Settlement) => void>();
+  /** Set while a banked round's payout is not confirmed (or could not be, when `retryable` is false). */
+  settleIssue: SettleIssue | null = null;
+
+  /** Retry a failed settle now (the Retry button). Safe to call any number of times. */
+  retrySettle(): Promise<Settlement | null> {
+    return this.completeRound();
+  }
+  /** Dismiss the notice for a round the bank refused for good. */
+  dismissSettleIssue() {
+    if (this.settleIssue && !this.settleIssue.retryable) {
+      this.settleIssue = null;
+      this.emit();
+    }
+  }
+  /** Called when a round that failed to settle is settled later by a retry. */
+  onLateSettle(fn: (s: Settlement) => void) {
+    this.settledListeners.add(fn);
+    return () => {
+      this.settledListeners.delete(fn);
+    };
+  }
+  private clearRetryTimer() {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+  /** Stop timers (the game is being unmounted). A still-pending round is left to the host's recovery. */
+  dispose() {
+    this.clearRetryTimer();
+  }
 
   /** Pay out the pending round (call when the ball has landed). */
   finishRound(): Settlement | null {
@@ -279,12 +384,26 @@ export class GameEngine {
   refill(): boolean {
     if (!this.canRefill) return false;
     if (this.bank) {
-      void this.bank.refill().then(() => this.emit());
+      void this.refillAsync();
       return true;
     }
     this.wallet.set(this.startingBalance);
     this.emit();
     return true;
+  }
+
+  /** Refill for both modes; resolves true only when credits were actually added. Never throws. */
+  async refillAsync(): Promise<boolean> {
+    if (!this.canRefill) return false;
+    if (!this.bank) return this.refill();
+    let ok = false;
+    try {
+      ok = (await this.bank.refill()) === true;
+    } catch {
+      ok = false;
+    }
+    this.emit();
+    return ok;
   }
 
   setStartingBalance(v: number) {
