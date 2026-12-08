@@ -38,8 +38,10 @@ async def run(b, name, w, h, mob):
     pg.on('pageerror', lambda e: errs.append(str(e)))
     await pg.goto(URL)
     await pg.evaluate('localStorage.clear()')
-    q = '' if os.environ.get('URL') else '?result=17,0,5'
-    await pg.goto(URL + q)
+    if os.environ.get('URL'):
+        await pg.reload()
+    else:
+        await pg.goto(URL + '?result=17,0,5')
     await pg.wait_for_function('window.__RR !== undefined', timeout=30000)
     await pg.wait_for_timeout(500)
     sc = await pg.evaluate('({sh: document.documentElement.scrollHeight, ch: document.documentElement.clientHeight, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})')
@@ -137,7 +139,13 @@ async def run(b, name, w, h, mob):
 
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch()
+        kw = {}
+        px = os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy')
+        if px and URL.startswith('https://'):
+            from urllib.parse import urlparse
+            u = urlparse(px)
+            kw['proxy'] = {'server': f'{u.scheme}://{u.hostname}:{u.port}', 'username': u.username or '', 'password': u.password or ''}
+        b = await p.chromium.launch(**kw)
         await run(b, 'desk', 1280, 800, False)
         await run(b, 'm390', 390, 844, True)
         await b.close()
