@@ -31,6 +31,9 @@ export function SettingsPanel({ s, onChange, onClose, onResetAll, locked, availa
           <input type="checkbox" checked={s.fastSpin} onChange={(e) => onChange({ ...s, fastSpin: e.target.checked })} /> Fast spin
         </label>
         <label className="check">
+          <input type="checkbox" checked={s.skipSpin} onChange={(e) => onChange({ ...s, skipSpin: e.target.checked })} data-testid="skip-spin-setting" /> Skip spin animation (show the result instantly)
+        </label>
+        <label className="check">
           <input type="checkbox" checked={s.reducedMotion} onChange={(e) => onChange({ ...s, reducedMotion: e.target.checked })} /> Reduced motion (short spin, no zoom, shake or particles)
         </label>
         <h3>Chip denominations</h3>

@@ -1,12 +1,15 @@
 /** Bets currently on the table, with undo history. All amounts are integer credits. */
 import { BETS } from './bets';
 import { totalStake, type Bets } from './PayoutCalculator';
-import { limitIssue, STANDALONE_LIMITS, type BetLimits } from './limits';
+import { betUnit, limitIssue, STANDALONE_LIMITS, type BetLimits } from './limits';
 import type { RCInput } from './rc';
 import { toRC } from './rc';
 
-/** 'limit': the bet would break the game's per-spot or table limits. */
-export type SlipResult = { ok: true } | { ok: false; reason: 'insufficient' | 'empty' | 'invalid' | 'nothing' | 'limit' };
+/**
+ * 'limit': the bet would break the game's per-spot or table limits.
+ * 'min': halving would leave every bet below the minimum, so nothing changes.
+ */
+export type SlipResult = { ok: true } | { ok: false; reason: 'insufficient' | 'empty' | 'invalid' | 'nothing' | 'limit' | 'min' };
 
 /** a <= balance, exactly, for a number a and a bigint (or number) balance. */
 const fits = (a: number, balance: RCInput) => BigInt(a) <= toRC(balance);
@@ -65,27 +68,65 @@ export class BetSlip {
     return { ok: true };
   }
 
-  /** Halve every bet (rounding down to whole credits); bets that would fall below the minimum bet are removed. */
-  half(): SlipResult {
-    if (this.isEmpty) return { ok: false, reason: 'empty' };
+  /**
+   * The bets ½× / 2× act on: the table, or when the table is empty the `fallback` pattern (last round's bets),
+   * so an empty table can be halved/doubled straight from the previous round. null when there is nothing to scale.
+   */
+  private scaleBase(fallback?: Bets | null): Record<string, number> | null {
+    if (!this.isEmpty) return this.bets;
+    if (!fallback) return null;
+    const entries = Object.entries(fallback).filter(([id, v]) => BETS.has(id) && Number.isSafeInteger(v) && v > 0);
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+
+  /** True when ½× / 2× have something to act on (the table, or the fallback pattern when the table is empty). */
+  canScale(fallback?: Bets | null): boolean {
+    return this.scaleBase(fallback) !== null;
+  }
+
+  /**
+   * ½×: halve every bet, rounding down to the game's bet unit (the chip step), exact in BigInt. Bets that would fall
+   * below the minimum bet are removed. If every bet would be removed, nothing changes ('min'). One undo step.
+   * On an empty table it acts on `fallback` (last round's bets), which must fit `balance`.
+   */
+  half(balance?: RCInput, fallback?: Bets | null): SlipResult {
+    const base = this.scaleBase(fallback);
+    if (!base) return { ok: false, reason: 'empty' };
+    const unit = BigInt(betUnit(this.limits));
+    const min = BigInt(this.limits.minBet);
     const next: Record<string, number> = {};
-    for (const [id, v] of Object.entries(this.bets)) {
-      const h = Math.floor(v / 2);
-      if (h > 0 && h >= this.limits.minBet) next[id] = h;
+    for (const [id, v] of Object.entries(base)) {
+      const h = (BigInt(v) / 2n / unit) * unit; // BigInt division truncates: round down to the unit
+      if (h > 0n && h >= min) next[id] = Number(h);
     }
+    if (Object.keys(next).length === 0) return { ok: false, reason: 'min' };
+    if (limitIssue(next, this.limits)) return { ok: false, reason: 'limit' };
+    // Halving the table never needs more credits; halving last round's bets onto an empty table does.
+    if (base !== this.bets && balance !== undefined && !fits(totalStake(next), balance)) return { ok: false, reason: 'insufficient' };
     this.push();
     this.bets = next;
     this.lastAction = { kind: 'half' };
     return { ok: true };
   }
 
-  /** Double every bet if the new total fits the balance; otherwise nothing changes. */
-  double(balance: RCInput): SlipResult {
-    if (this.isEmpty) return { ok: false, reason: 'empty' };
+  /**
+   * 2×: double every bet, all or nothing. Refused ('limit') if any spot or the table total would pass the limits,
+   * and ('insufficient') if the doubled total is more than `balance`; the table is then left exactly as it was.
+   * On an empty table it doubles `fallback` (last round's bets). One undo step.
+   */
+  double(balance: RCInput, fallback?: Bets | null): SlipResult {
+    const base = this.scaleBase(fallback);
+    if (!base) return { ok: false, reason: 'empty' };
     const next: Record<string, number> = {};
-    for (const [id, v] of Object.entries(this.bets)) next[id] = v * 2;
-    if (limitIssue(next, this.limits)) return { ok: false, reason: 'limit' };
-    if (!fits(this.total * 2, balance)) return { ok: false, reason: 'insufficient' };
+    let total = 0n;
+    for (const [id, v] of Object.entries(base)) {
+      const d = BigInt(v) * 2n;
+      if (d > BigInt(this.limits.maxBet)) return { ok: false, reason: 'limit' };
+      next[id] = Number(d); // <= maxBet <= HARD_MAX_BET, so exact
+      total += d;
+    }
+    if (total > BigInt(this.limits.maxRoundStake) || limitIssue(next, this.limits)) return { ok: false, reason: 'limit' };
+    if (total > toRC(balance)) return { ok: false, reason: 'insufficient' };
     this.push();
     this.bets = next;
     this.lastAction = { kind: 'double' };

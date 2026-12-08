@@ -146,6 +146,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   }, []);
 
   const speed = settings.reducedMotion ? 'reduced' : settings.fastSpin ? 'fast' : 'normal';
+  const skipSpin = settings.skipSpin;
 
   /** Show a settled round: result box, win pop, sound, big-win effects. */
   const reveal = useCallback(
@@ -209,10 +210,15 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     setSpinning(true);
     setSettled(null);
     setPop(null);
-    try {
-      await wheel.current!.spin(r.result, speed);
-    } catch {
-      /* wheel busy: cannot happen with the round lock */
+    if (skipSpin) {
+      // Skip spin: the result was already decided by beginRound(); show it at once. Settlement below is unchanged.
+      wheel.current?.land(r.result);
+    } else {
+      try {
+        await wheel.current!.spin(r.result, speed);
+      } catch {
+        /* wheel busy: cannot happen with the round lock */
+      }
     }
     let s: Settlement | null = null;
     try {
@@ -224,7 +230,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     if (!s) return null; // not confirmed yet: the settle banner shows, retries run, the result shows when it lands
     reveal(s);
     return s;
-  }, [engine, flash, speed, reveal]);
+  }, [engine, flash, speed, skipSpin, reveal]);
 
   // Auto mode loop: one round at a time, decision after each settled round.
   const autoRunning = useRef(false);
@@ -277,6 +283,11 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   }, [engine]);
 
   const locked = spinning || engine.phase !== 'idle' || engine.auto.active;
+  const scaleOff = locked || !engine.canScale;
+  const toggleSkip = () => {
+    SoundManager.click();
+    setSettings({ ...settings, skipSpin: !settings.skipSpin });
+  };
 
   const onBet = useCallback(
     (id: string) => {
@@ -290,7 +301,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     },
     [engine, settings.chip, locked, flash],
   );
-  const op = (fn: () => { ok: boolean; reason?: string }, sound: 'place' | 'remove' | 'click', fail?: string) => {
+  const op = (fn: () => { ok: boolean; reason?: string }, sound: 'place' | 'remove' | 'click', fail?: string, msgs?: { limit?: string; min?: string }) => {
     if (locked) return;
     const r = fn();
     if (r.ok) {
@@ -299,12 +310,15 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       else if (sound === 'remove') SoundManager.chipRemove();
       else SoundManager.click();
     } else if (fail && r.reason === 'insufficient') flash(fail);
-    else if (r.reason === 'limit') flash(limitMsg(engine.limits));
+    else if (r.reason === 'limit') flash(msgs?.limit ?? limitMsg(engine.limits));
+    else if (r.reason === 'min' && msgs?.min) flash(msgs.min);
   };
   const onUndo = () => op(() => engine.undo(), 'remove');
   const onClear = () => op(() => engine.clear(), 'remove');
-  const onHalf = () => op(() => engine.half(), 'remove');
-  const onDouble = () => op(() => engine.double(), 'place', 'Not enough credits to double');
+  const onHalf = () =>
+    op(() => engine.half(), 'remove', 'Not enough credits for these bets', { min: `Can't halve: every bet would drop below the ${formatRCCompact(engine.limits.minBet)} RC minimum` });
+  const onDouble = () =>
+    op(() => engine.double(), 'place', 'Not enough credits to double', { limit: `Can't double: ${limitMsg(engine.limits).replace('Table limits: ', 'limits are ')}` });
   const onRepeat = () => op(() => engine.repeat(), 'place', 'Not enough credits to repeat');
   const onRebetSpin = () => {
     if (locked) return;
@@ -350,6 +364,8 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   const onUndoRef = useRef(onUndo);
   onUndoRef.current = onUndo;
 
+  const skipRef = useRef(settings.skipSpin);
+  skipRef.current = settings.skipSpin;
   // Test/debug hook (read-only in production; engine exposed only in dev/test builds).
   useEffect(() => {
     const hook: any = {
@@ -366,6 +382,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         history: engine.history.last(50),
         auto: { active: engine.auto.active, played: engine.auto.played, lastStop: engine.auto.lastStop },
         settleIssue: engine.settleIssue ? { ...engine.settleIssue } : null,
+        skipSpin: skipRef.current,
       }),
     };
     if (import.meta.env.DEV || import.meta.env.MODE === 'test') hook.engine = engine;
@@ -483,7 +500,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   );
 
   const wheelArea = (
-    <div className={`wheel-area ${spinning && !settings.reducedMotion ? 'zoom' : ''}`}>
+    <div className={`wheel-area ${spinning && !settings.reducedMotion && !skipSpin ? 'zoom' : ''}`}>
       {resultBox}
       <div className="wheel-holder">
         <RouletteWheel ref={wheel} highlight={winning} initialResult={engine.history.last(1)[0] ?? null} />
@@ -501,6 +518,14 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         <button type="button" className="text-btn" onClick={onUndo} disabled={locked || !engine.slip.canUndo} data-testid="undo">
           ↶ Undo
         </button>
+        <div className="scale-btns" role="group" aria-label="Scale bets">
+          <button type="button" className="scale-btn" onClick={onHalf} disabled={scaleOff} data-testid="bet-half" aria-label="Halve all bets" title="Halve every bet (½×)">
+            ½×
+          </button>
+          <button type="button" className="scale-btn" onClick={onDouble} disabled={scaleOff} data-testid="bet-double" aria-label="Double all bets" title="Double every bet (2×)">
+            2×
+          </button>
+        </div>
         {(!desktop || coarse) && (
           <div className="zoom-btns">
             <button type="button" className="icon-btn small" aria-label="Zoom out" onClick={() => setZoom(ZOOMS[Math.max(0, ZOOMS.findIndex((z) => z >= zoom) - 1)] ?? 1)} disabled={zoom <= 1}>
@@ -562,8 +587,11 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       <div className={`app desktop ${shake ? 'shake' : ''}`}>
         <aside className="sidebar">
           {modeTabs}
-          <BettingControls denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} total={total} onHalf={onHalf} onDouble={onDouble} locked={locked} />
+          <BettingControls denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} total={total} onHalf={onHalf} onDouble={onDouble} locked={scaleOff} />
           {playBtn}
+          <label className="check skip-check">
+            <input type="checkbox" checked={settings.skipSpin} onChange={toggleSkip} data-testid="skip-spin" /> Skip spin animation
+          </label>
           {manualExtras}
           {autoPanel}
           <div className="side-spacer" />
@@ -620,7 +648,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         {controlsOpen && (
           <div className="dock-panel">
             {modeTabs}
-            <TotalAmount total={total} onHalf={onHalf} onDouble={onDouble} disabled={locked} />
+            <TotalAmount total={total} onHalf={onHalf} onDouble={onDouble} disabled={scaleOff} />
             {manualExtras}
             {autoPanel}
             <p className="disclaimer">{DISCLAIMER}</p>
@@ -628,6 +656,18 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         )}
         <div className="dock-row">
           <ChipCarousel denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} />
+          <button
+            type="button"
+            className={`skip-toggle ${settings.skipSpin ? 'on' : ''}`}
+            onClick={toggleSkip}
+            aria-pressed={settings.skipSpin}
+            aria-label="Skip spin animation"
+            title="Skip spin animation"
+            data-testid="skip-spin"
+          >
+            <span aria-hidden>⏭</span>
+            <small>{settings.skipSpin ? 'Skip on' : 'Skip'}</small>
+          </button>
           {playBtn}
         </div>
         {!controlsOpen && <p className="disclaimer tiny">{DISCLAIMER}</p>}

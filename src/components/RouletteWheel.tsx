@@ -12,6 +12,8 @@ import { SoundManager } from '../audio/SoundManager';
 
 export interface WheelHandle {
   spin(result: number, speed: SpinSpeed): Promise<void>;
+  /** Put the ball straight into `result`'s pocket with no animation (Skip spin). Ignored while a spin runs. */
+  land(result: number): void;
   /** Number under the ball as currently drawn (null while ball is on the track before any spin). */
   ballNumber(): number | null;
   isSpinning(): boolean;
@@ -191,6 +193,13 @@ export const RouletteWheel = forwardRef<WheelHandle, Props>(function RouletteWhe
       s.landed = false;
       SoundManager.spinStart();
       return new Promise<void>((res) => (s.resolve = res));
+    },
+    land(result) {
+      const s = st.current;
+      if (s.plan) return;
+      s.ballRel = angleForNumber(result);
+      s.ballK = 0;
+      SoundManager.land();
     },
     ballNumber() {
       const s = st.current;

@@ -226,11 +226,17 @@ export class GameEngine {
   clear() {
     return this.slipOp(() => this.slip.clear());
   }
+  /** ½×: halve the table's bets (or last round's, onto an empty table). One undo step. */
   half() {
-    return this.slipOp(() => this.slip.half());
+    return this.slipOp(() => this.slip.half(this.wallet.balance, this.lastBets));
   }
+  /** 2×: double the table's bets (or last round's, onto an empty table), all or nothing. One undo step. */
   double() {
-    return this.slipOp(() => this.slip.double(this.wallet.balance));
+    return this.slipOp(() => this.slip.double(this.wallet.balance, this.lastBets));
+  }
+  /** ½× / 2× are usable: no round in progress and something to scale. */
+  get canScale(): boolean {
+    return this.phase === 'idle' && this.slip.canScale(this.lastBets);
   }
   repeat() {
     if (!this.lastBets) return { ok: false, reason: 'nothing' } as SlipResult;
