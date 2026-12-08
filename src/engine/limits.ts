@@ -61,3 +61,14 @@ export function limitIssue(bets: Readonly<Record<string, number>>, l: BetLimits)
   }
   return null;
 }
+
+/**
+ * Smallest bet step for this game: the greatest common divisor of its chip presets (1 standalone, 10K in the hub).
+ * Every amount a player can build from the chips is a multiple of it, so ½× rounds down to it.
+ */
+export function betUnit(l: BetLimits): number {
+  const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? a : gcd(b, a % b));
+  let g = 0n;
+  for (const p of l.presets) if (posInt(p)) g = gcd(BigInt(p), g);
+  return g > 0n ? Number(g) : 1;
+}

@@ -5,6 +5,8 @@ export interface Settings {
   volume: number;
   muted: boolean;
   fastSpin: boolean;
+  /** Skip the wheel animation: the decided result shows at once. Saved with the settings (per storage prefix). */
+  skipSpin: boolean;
   reducedMotion: boolean;
   startingBalance: number;
   denoms: number[];
@@ -26,6 +28,7 @@ export function defaultSettings(): Settings {
     volume: 0.6,
     muted: false,
     fastSpin: false,
+    skipSpin: false,
     reducedMotion: reduced,
     startingBalance: 1_000_000,
     denoms: [...DEFAULT_DENOMS],
@@ -45,6 +48,7 @@ export function loadSettings(key: string = SETTINGS_KEY): Settings {
     denoms: denoms.length ? denoms : d.denoms,
     auto: { ...d.auto, ...(s.auto ?? {}) },
   };
+  out.skipSpin = out.skipSpin === true;
   if (!out.denoms.includes(out.chip)) out.chip = out.denoms[Math.min(3, out.denoms.length - 1)];
   if (!Number.isSafeInteger(out.startingBalance) || out.startingBalance <= 0) out.startingBalance = d.startingBalance;
   return out;
