@@ -1,0 +1,27 @@
+/* Royale Coins amount + exact-balance bubble (shared by Roulette and the casino hub). */
+.rc-amt { position: relative; display: inline-flex; align-items: baseline; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rc-amt.has-tip { cursor: help; -webkit-tap-highlight-color: transparent; outline: none; }
+.rc-amt.has-tip:focus-visible { box-shadow: 0 0 0 2px rgba(0, 231, 1, 0.55); border-radius: 4px; }
+.rc-amt .rc-unit { font-size: 0.78em; opacity: 0.75; margin-left: 0.15em; }
+.rc-amt .rc-tip {
+  position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%) translateY(-2px);
+  z-index: 1000; pointer-events: none; opacity: 0; visibility: hidden;
+  padding: 6px 10px; border-radius: 8px; background: #0b1620; color: #fff; border: 1px solid #2f4553;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); font: 600 13px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  letter-spacing: 0; white-space: nowrap; transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+}
+.rc-amt .rc-tip::before {
+  content: ''; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  border: 6px solid transparent; border-bottom-color: #2f4553;
+}
+.rc-amt.align-end .rc-tip { left: auto; right: -6px; transform: translateY(-2px); }
+.rc-amt.align-end .rc-tip::before { left: auto; right: 10px; transform: none; }
+.rc-amt.align-start .rc-tip { left: -6px; transform: translateY(-2px); }
+.rc-amt.align-start .rc-tip::before { left: 10px; transform: none; }
+@media (hover: hover) and (pointer: fine) {
+  .rc-amt.has-tip:hover .rc-tip { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+  .rc-amt.has-tip.align-end:hover .rc-tip, .rc-amt.has-tip.align-start:hover .rc-tip { transform: translateY(0); }
+}
+.rc-amt.has-tip.open .rc-tip, .rc-amt.has-tip:focus-visible .rc-tip { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+.rc-amt.has-tip.align-end.open .rc-tip, .rc-amt.has-tip.align-end:focus-visible .rc-tip,
+.rc-amt.has-tip.align-start.open .rc-tip, .rc-amt.has-tip.align-start:focus-visible .rc-tip { transform: translateY(0); }

@@ -68,7 +68,8 @@ input, select { font: inherit; }
   display: flex; align-items: center; gap: 6px; background: var(--bg-deep); border-radius: 6px; padding: 6px 10px; font-weight: 700;
   font-variant-numeric: tabular-nums; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); min-width: 0;
 }
-.balance-pill .bal { overflow: hidden; text-overflow: ellipsis; }
+.balance-pill .bal { min-width: 0; }
+.balance-pill .bal .rc-num { overflow: hidden; text-overflow: ellipsis; }
 .refill-btn { background: var(--green); color: #05290a; border: 0; border-radius: 4px; padding: 3px 8px; font-size: 12px; font-weight: 800; white-space: nowrap; }
 .top-icons { display: flex; gap: 4px; }
 .icon-btn { background: var(--slate); border: 0; border-radius: 6px; width: 34px; height: 34px; display: grid; place-items: center; font-size: 15px; }
@@ -199,6 +200,21 @@ input, select { font: inherit; }
 .text-btn { background: transparent; border: 0; font-weight: 700; font-size: 15px; padding: 6px 4px; }
 .text-btn:hover:not(:disabled) { color: var(--green); }
 .zoom-btns { display: flex; align-items: center; gap: 6px; }
+/* ½× / 2× bet scaling, next to Undo / Clear */
+.scale-btns { display: flex; background: var(--slate); border-radius: 6px; padding: 2px; }
+.scale-btn { min-width: 44px; min-height: 34px; border: 0; background: transparent; color: #fff; font-weight: 800; font-size: 14px; border-radius: 4px; padding: 0 8px; touch-action: manipulation; }
+.scale-btn + .scale-btn { border-left: 2px solid var(--bg-deep); border-radius: 0 4px 4px 0; }
+.scale-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: var(--green); }
+.scale-btn:active:not(:disabled) { transform: scale(0.96); }
+.scale-btn:disabled { color: var(--muted); opacity: 0.5; }
+.skip-check { margin-top: -4px; }
+/* Skip spin toggle beside the Play button (phones) */
+.skip-toggle {
+  flex: 0 0 48px; width: 48px; height: 46px; border: 0; border-radius: 6px; background: var(--slate); color: var(--muted);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-size: 15px; line-height: 1; touch-action: manipulation;
+}
+.skip-toggle small { font-size: 9px; font-weight: 700; letter-spacing: 0.2px; white-space: nowrap; }
+.skip-toggle.on { background: rgba(0, 231, 1, 0.16); color: var(--green); box-shadow: inset 0 0 0 1.5px var(--green); }
 
 /* ---------- Chips ---------- */
 .chip-face {
@@ -247,7 +263,8 @@ input, select { font: inherit; }
 .dock-row { display: flex; gap: 8px; align-items: stretch; }
 .dock-row .chip-carousel { flex: 1; min-width: 0; height: 46px; }
 .dock-row .car-arrow { width: 26px; flex-basis: 26px; font-size: 18px; }
-.dock-row .play-btn { width: 112px; flex: 0 0 112px; height: 46px; }
+.dock-row .play-btn { width: 104px; flex: 0 0 104px; height: 46px; }
+.app.mobile .scale-btn { min-height: 32px; min-width: 42px; font-size: 13px; }
 .app.mobile.controls-open .wheel-area { min-height: 90px; }
 
 /* Mobile landscape (short and wide but below the desktop breakpoint). */

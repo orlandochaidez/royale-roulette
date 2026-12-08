@@ -1,4 +1,5 @@
 import { colorOf, fmt, type SpinHistory } from '../engine';
+import { RCAmount } from './RCAmount';
 import { ResultDot } from './SpinHistory';
 
 function Bar({ a, b, la, lb, ca, cb }: { a: number; b: number; la: string; lb: string; ca: string; cb: string }) {
@@ -42,17 +43,20 @@ export function StatisticsPanel({ history, onClose, onReset }: { history: SpinHi
           </div>
           <div className="stat">
             <span>Wagered</span>
-            <b>{fmt(d.wagered)}</b>
+            <b>
+              <RCAmount value={history.wagered} align="center" testId="stat-wagered" />
+            </b>
           </div>
           <div className="stat">
             <span>Won</span>
-            <b>{fmt(d.won)}</b>
+            <b>
+              <RCAmount value={history.won} align="center" testId="stat-won" />
+            </b>
           </div>
           <div className="stat wide">
             <span>Net</span>
-            <b className={history.net >= 0 ? 'pos' : 'neg'} data-testid="stat-net">
-              {history.net >= 0 ? '+' : ''}
-              {fmt(history.net)}
+            <b className={history.net >= 0n ? 'pos' : 'neg'} data-testid="stat-net" data-value={history.net.toString()}>
+              <RCAmount value={history.net} signed align="center" />
             </b>
           </div>
         </div>

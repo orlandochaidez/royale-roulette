@@ -84,7 +84,7 @@ describe('GameEngine with an external RoundBank (casino hub mode)', () => {
       bank,
       save: { v: 1, balance: 99_999_999, bets: {}, lastBets: null, stats: undefined as any, pending: { result: 17, bets: { 'n:17': 100 }, stake: 100 }, startingBalance: 1_000_000 },
     });
-    expect(e.balance).toBe(10_000);
+    expect(e.balance).toBe(BigInt(10_000));
     expect(e.phase).toBe('idle');
     expect(() => e.wallet.credit(5)).toThrow();
     e.resetAll();

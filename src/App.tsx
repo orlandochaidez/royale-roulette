@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { GameEngine, fmt, colorOf, type Settlement, type SaveData, type AutoConfig, type RoundBank } from './engine';
+import { GameEngine, fmt, colorOf, formatRCCompact, rcForHook, normalizeLimits, ALL_DENOMS, type Settlement, type SaveData, type AutoConfig, type RoundBank, type BetLimits } from './engine';
+import { RCAmount } from './components/RCAmount';
 import { RouletteWheel, type WheelHandle } from './components/RouletteWheel';
 import { BettingTable } from './components/BettingTable';
 import { BettingControls, ChipCarousel, TotalAmount } from './components/BettingControls';
@@ -58,14 +59,19 @@ export interface RouletteHost {
   settings?: { muted?: boolean; reducedMotion?: boolean; fastSpin?: boolean };
   onExit: () => void;
   onFullscreen?: () => void;
+  /** The hub's per-game bet limits and chip presets for Roulette (registry config). */
+  limits?: Partial<BetLimits>;
 }
 
 export default function App({ host }: { host?: RouletteHost } = {}) {
   const settingsKey = host ? `${host.storagePrefix}settings` : SETTINGS_KEY;
   const saveKey = host ? `${host.storagePrefix}save` : SAVE_KEY;
-  const [settings, setSettingsState] = useState<Settings>(() => ({ ...loadSettings(settingsKey), ...stripUndef(host?.settings) }));
+  // Chip presets: the host's (hub limits) or the standalone chips.
+  const limits = useMemo(() => (host?.limits ? normalizeLimits(host.limits) : null), [host?.limits]);
+  const availableDenoms = limits ? limits.presets : [...ALL_DENOMS];
+  const [settings, setSettingsState] = useState<Settings>(() => withPresets({ ...loadSettings(settingsKey), ...stripUndef(host?.settings) }, limits?.presets));
   const engine = useMemo(
-    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(saveKey), forcedResults: forcedResultsFromUrl(), bank: host?.bank }),
+    () => new GameEngine({ startingBalance: settings.startingBalance, save: loadJSON<SaveData>(saveKey), forcedResults: forcedResultsFromUrl(), bank: host?.bank, limits: limits ?? undefined }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -140,6 +146,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   }, []);
 
   const speed = settings.reducedMotion ? 'reduced' : settings.fastSpin ? 'fast' : 'normal';
+  const skipSpin = settings.skipSpin;
 
   /** Show a settled round: result box, win pop, sound, big-win effects. */
   const reveal = useCallback(
@@ -192,7 +199,9 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
           ? 'Place a bet first'
           : r.reason === 'insufficient'
             ? 'Not enough credits for these bets'
-            : r.reason === 'unavailable'
+            : r.reason === 'limit'
+              ? limitMsg(engine.limits)
+              : r.reason === 'unavailable'
               ? "Couldn't reach your credits. Try again."
               : 'Round in progress',
       );
@@ -201,10 +210,15 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     setSpinning(true);
     setSettled(null);
     setPop(null);
-    try {
-      await wheel.current!.spin(r.result, speed);
-    } catch {
-      /* wheel busy: cannot happen with the round lock */
+    if (skipSpin) {
+      // Skip spin: the result was already decided by beginRound(); show it at once. Settlement below is unchanged.
+      wheel.current?.land(r.result);
+    } else {
+      try {
+        await wheel.current!.spin(r.result, speed);
+      } catch {
+        /* wheel busy: cannot happen with the round lock */
+      }
     }
     let s: Settlement | null = null;
     try {
@@ -216,7 +230,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
     if (!s) return null; // not confirmed yet: the settle banner shows, retries run, the result shows when it lands
     reveal(s);
     return s;
-  }, [engine, flash, speed, reveal]);
+  }, [engine, flash, speed, skipSpin, reveal]);
 
   // Auto mode loop: one round at a time, decision after each settled round.
   const autoRunning = useRef(false);
@@ -247,7 +261,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
 
   const startAuto = () => {
     if (engine.tableTotal <= 0) return flash('Place bets on the table first');
-    if (engine.tableTotal > engine.balance) return flash('Not enough credits for these bets');
+    if (BigInt(engine.tableTotal) > engine.balance) return flash('Not enough credits for these bets');
     engine.auto.start(settings.auto);
     void runAuto();
   };
@@ -269,6 +283,11 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   }, [engine]);
 
   const locked = spinning || engine.phase !== 'idle' || engine.auto.active;
+  const scaleOff = locked || !engine.canScale;
+  const toggleSkip = () => {
+    SoundManager.click();
+    setSettings({ ...settings, skipSpin: !settings.skipSpin });
+  };
 
   const onBet = useCallback(
     (id: string) => {
@@ -278,10 +297,11 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         SoundManager.chipPlace();
         setSettled(null);
       } else if (r.reason === 'insufficient') flash('Not enough credits');
+      else if (r.reason === 'limit') flash(limitMsg(engine.limits));
     },
     [engine, settings.chip, locked, flash],
   );
-  const op = (fn: () => { ok: boolean; reason?: string }, sound: 'place' | 'remove' | 'click', fail?: string) => {
+  const op = (fn: () => { ok: boolean; reason?: string }, sound: 'place' | 'remove' | 'click', fail?: string, msgs?: { limit?: string; min?: string }) => {
     if (locked) return;
     const r = fn();
     if (r.ok) {
@@ -290,11 +310,15 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       else if (sound === 'remove') SoundManager.chipRemove();
       else SoundManager.click();
     } else if (fail && r.reason === 'insufficient') flash(fail);
+    else if (r.reason === 'limit') flash(msgs?.limit ?? limitMsg(engine.limits));
+    else if (r.reason === 'min' && msgs?.min) flash(msgs.min);
   };
   const onUndo = () => op(() => engine.undo(), 'remove');
   const onClear = () => op(() => engine.clear(), 'remove');
-  const onHalf = () => op(() => engine.half(), 'remove');
-  const onDouble = () => op(() => engine.double(), 'place', 'Not enough credits to double');
+  const onHalf = () =>
+    op(() => engine.half(), 'remove', 'Not enough credits for these bets', { min: `Can't halve: every bet would drop below the ${formatRCCompact(engine.limits.minBet)} RC minimum` });
+  const onDouble = () =>
+    op(() => engine.double(), 'place', 'Not enough credits to double', { limit: `Can't double: ${limitMsg(engine.limits).replace('Table limits: ', 'limits are ')}` });
   const onRepeat = () => op(() => engine.repeat(), 'place', 'Not enough credits to repeat');
   const onRebetSpin = () => {
     if (locked) return;
@@ -340,13 +364,17 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   const onUndoRef = useRef(onUndo);
   onUndoRef.current = onUndo;
 
+  const skipRef = useRef(settings.skipSpin);
+  skipRef.current = settings.skipSpin;
   // Test/debug hook (read-only in production; engine exposed only in dev/test builds).
   useEffect(() => {
     const hook: any = {
       ballNumber: () => wheel.current?.ballNumber() ?? null,
       isSpinning: () => !!wheel.current?.isSpinning() || roundLock.current,
       state: () => ({
-        balance: engine.balance,
+        balance: rcForHook(engine.balance),
+        balanceExact: engine.balance.toString(),
+        limits: { ...engine.limits },
         table: { ...engine.slip.current },
         total: engine.tableTotal,
         phase: engine.phase,
@@ -354,6 +382,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         history: engine.history.last(50),
         auto: { active: engine.auto.active, played: engine.auto.played, lastStop: engine.auto.lastStop },
         settleIssue: engine.settleIssue ? { ...engine.settleIssue } : null,
+        skipSpin: skipRef.current,
       }),
     };
     if (import.meta.env.DEV || import.meta.env.MODE === 'test') hook.engine = engine;
@@ -412,7 +441,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         void engine.refillAsync().then((ok) => {
           if (ok) {
             SoundManager.win();
-            flash(`Free refill: ${fmt(engine.startingBalance)} credits`);
+            flash(`Free refill: ${fmt(engine.startingBalance)} RC`);
           } else flash("Couldn't refill right now. Try again.");
         });
       }}
@@ -424,9 +453,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   const balancePill = (
     <div className="balance-pill" title={DISCLAIMER}>
       <span className="coin">◆</span>
-      <span className="bal" data-testid="balance" data-value={engine.balance}>
-        {fmt(balance)}
-      </span>
+      <RCAmount className="bal" value={balance} exact={engine.balance} testId="balance" align="center" />
       {refill}
     </div>
   );
@@ -462,7 +489,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         <>
           <span className="mult">{pop.mult.toFixed(2)}×</span>
           <span className="amt">
-            <span className="coin">◆</span> {fmt(pop.ret)}
+            <span className="coin">◆</span> {formatRCCompact(pop.ret)}
           </span>
           {pop.big && <span className="bigtag">BIG WIN</span>}
         </>
@@ -473,7 +500,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
   );
 
   const wheelArea = (
-    <div className={`wheel-area ${spinning && !settings.reducedMotion ? 'zoom' : ''}`}>
+    <div className={`wheel-area ${spinning && !settings.reducedMotion && !skipSpin ? 'zoom' : ''}`}>
       {resultBox}
       <div className="wheel-holder">
         <RouletteWheel ref={wheel} highlight={winning} initialResult={engine.history.last(1)[0] ?? null} />
@@ -491,6 +518,14 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         <button type="button" className="text-btn" onClick={onUndo} disabled={locked || !engine.slip.canUndo} data-testid="undo">
           ↶ Undo
         </button>
+        <div className="scale-btns" role="group" aria-label="Scale bets">
+          <button type="button" className="scale-btn" onClick={onHalf} disabled={scaleOff} data-testid="bet-half" aria-label="Halve all bets" title="Halve every bet (½×)">
+            ½×
+          </button>
+          <button type="button" className="scale-btn" onClick={onDouble} disabled={scaleOff} data-testid="bet-double" aria-label="Double all bets" title="Double every bet (2×)">
+            2×
+          </button>
+        </div>
         {(!desktop || coarse) && (
           <div className="zoom-btns">
             <button type="button" className="icon-btn small" aria-label="Zoom out" onClick={() => setZoom(ZOOMS[Math.max(0, ZOOMS.findIndex((z) => z >= zoom) - 1)] ?? 1)} disabled={zoom <= 1}>
@@ -526,6 +561,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       )}
       {showSettings && (
         <SettingsPanel
+          available={availableDenoms}
           s={settings}
           onChange={setSettings}
           onClose={() => setShowSettings(false)}
@@ -551,8 +587,11 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
       <div className={`app desktop ${shake ? 'shake' : ''}`}>
         <aside className="sidebar">
           {modeTabs}
-          <BettingControls denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} total={total} onHalf={onHalf} onDouble={onDouble} locked={locked} />
+          <BettingControls denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} total={total} onHalf={onHalf} onDouble={onDouble} locked={scaleOff} />
           {playBtn}
+          <label className="check skip-check">
+            <input type="checkbox" checked={settings.skipSpin} onChange={toggleSkip} data-testid="skip-spin" /> Skip spin animation
+          </label>
           {manualExtras}
           {autoPanel}
           <div className="side-spacer" />
@@ -609,7 +648,7 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         {controlsOpen && (
           <div className="dock-panel">
             {modeTabs}
-            <TotalAmount total={total} onHalf={onHalf} onDouble={onDouble} disabled={locked} />
+            <TotalAmount total={total} onHalf={onHalf} onDouble={onDouble} disabled={scaleOff} />
             {manualExtras}
             {autoPanel}
             <p className="disclaimer">{DISCLAIMER}</p>
@@ -617,6 +656,18 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
         )}
         <div className="dock-row">
           <ChipCarousel denoms={settings.denoms} chip={settings.chip} onChip={(chip) => setSettings({ ...settings, chip })} />
+          <button
+            type="button"
+            className={`skip-toggle ${settings.skipSpin ? 'on' : ''}`}
+            onClick={toggleSkip}
+            aria-pressed={settings.skipSpin}
+            aria-label="Skip spin animation"
+            title="Skip spin animation"
+            data-testid="skip-spin"
+          >
+            <span aria-hidden>⏭</span>
+            <small>{settings.skipSpin ? 'Skip on' : 'Skip'}</small>
+          </button>
           {playBtn}
         </div>
         {!controlsOpen && <p className="disclaimer tiny">{DISCLAIMER}</p>}
@@ -628,6 +679,20 @@ export default function App({ host }: { host?: RouletteHost } = {}) {
 }
 
 const EMPTY: string[] = [];
+
+/** Keep the chip denominations inside the host's presets (hub limits). */
+function withPresets(s: Settings, presets: number[] | undefined): Settings {
+  if (!presets || !presets.length) return s;
+  // A subset the player picked from these presets is kept; anything else (the standalone defaults) becomes all presets.
+  const chosen = s.denoms.length > 0 && s.denoms.every((d) => presets.includes(d));
+  const denoms = chosen ? s.denoms : [...presets];
+  const chip = denoms.includes(s.chip) ? s.chip : denoms[0];
+  return { ...s, denoms, chip };
+}
+
+function limitMsg(l: BetLimits) {
+  return `Table limits: ${formatRCCompact(l.minBet)} to ${formatRCCompact(l.maxBet)} RC per bet, ${formatRCCompact(l.maxRoundStake)} RC per round`;
+}
 
 function sameBets(a: Record<string, number>, b: Record<string, number> | null) {
   if (!b) return false;

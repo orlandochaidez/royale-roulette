@@ -268,6 +268,6 @@ describe('other bank calls are checked too', () => {
     e.startRound();
     e.finishRound();
     expect(await e.refillAsync()).toBe(true);
-    expect(e.balance).toBe(1000);
+    expect(e.balance).toBe(BigInt(1000));
   });
 });

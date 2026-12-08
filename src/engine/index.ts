@@ -9,3 +9,5 @@ export * from './AutoMode';
 export * from './GameEngine';
 export * from './spinPlan';
 export * from './chips';
+export * from './rc';
+export * from './limits';
