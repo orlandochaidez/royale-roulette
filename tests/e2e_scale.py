@@ -18,7 +18,7 @@ if not URL:
         with socketserver.TCPServer(('127.0.0.1', PORT), h) as s: s.serve_forever()
     threading.Thread(target=serve, daemon=True).start()
     URL = f'http://127.0.0.1:{PORT}/index.html'
-SKEY = 'royale-roulette:settings:v1'
+SKEY = os.environ.get('SKEY', 'royale-roulette:settings:v1')
 SAVE = 'royale-roulette:save:v1'
 fails = []
 def check(c, m):
