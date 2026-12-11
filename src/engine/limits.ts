@@ -20,10 +20,10 @@ export const ROULETTE_MAX_RETURN_MULTIPLE = 36;
 export const HARD_MAX_ROUND_STAKE = 100_000_000_000_000; // 100T
 export const HARD_MAX_BET = HARD_MAX_ROUND_STAKE;
 
-/** Royale Casino hub limits for Roulette: presets 10K to 100M RC. */
-export const HUB_ROULETTE_PRESETS = [10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000];
+/** Royale Casino hub limits for Roulette: low chips 5 to 1K plus the big 10K to 100M RC presets. */
+export const HUB_ROULETTE_PRESETS = [5, 10, 25, 100, 500, 1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000];
 export const HUB_ROULETTE_LIMITS: BetLimits = {
-  minBet: 10_000,
+  minBet: 5,
   maxBet: 100_000_000,
   maxRoundStake: 1_000_000_000,
   presets: HUB_ROULETTE_PRESETS,

@@ -30,8 +30,11 @@ export function chipBreakdown(amount: number, denoms: readonly number[] = ALL_DE
 
 export const CHIP_COLORS: Record<number, { base: string; edge: string; text: string }> = {
   1: { base: '#e8edf2', edge: '#9aa8b4', text: '#1a2c38' },
+  5: { base: '#d63a2f', edge: '#8f1f16', text: '#fff' },
   10: { base: '#2f7de1', edge: '#1b4f99', text: '#fff' },
+  25: { base: '#0e9aa7', edge: '#076670', text: '#fff' },
   100: { base: '#21b35a', edge: '#137036', text: '#fff' },
+  500: { base: '#6d28d9', edge: '#42157f', text: '#fff' },
   1000: { base: '#f2a93b', edge: '#a96a12', text: '#2a1a00' },
   10000: { base: '#8f45e8', edge: '#5b22a3', text: '#fff' },
   50000: { base: '#5d6bf0', edge: '#2e3aa8', text: '#fff' },

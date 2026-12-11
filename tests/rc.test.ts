@@ -76,9 +76,10 @@ describe('limits and exact settlement', () => {
     expect(l.maxBet).toBe(HARD_MAX_ROUND_STAKE);
   });
 
-  it('hub limits: presets 10K to 100M, separate min / per-spot max / per-round max', () => {
-    expect(HUB_ROULETTE_LIMITS.presets).toEqual([10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000]);
-    expect(limitIssue({ red: 9_999 }, HUB_ROULETTE_LIMITS)).toBe('below-min');
+  it('hub limits: low chips 5 to 1K plus big presets to 100M, separate min / per-spot max / per-round max', () => {
+    expect(HUB_ROULETTE_LIMITS.presets).toEqual([5, 10, 25, 100, 500, 1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000]);
+    expect(limitIssue({ red: 4 }, HUB_ROULETTE_LIMITS)).toBe('below-min');
+    expect(limitIssue({ red: 5 }, HUB_ROULETTE_LIMITS)).toBeNull();
     expect(limitIssue({ red: 100_000_001 }, HUB_ROULETTE_LIMITS)).toBe('above-max');
     const many: Record<string, number> = {};
     for (let i = 0; i <= 10; i++) many[`n:${i}`] = 100_000_000;

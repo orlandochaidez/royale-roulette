@@ -9,9 +9,9 @@ const hubSlip = () => {
 };
 
 describe('bet unit', () => {
-  it('is the chip step: 1 standalone, 10K in the hub', () => {
+  it('is the chip step: 1 standalone, 5 in the hub', () => {
     expect(betUnit(STANDALONE_LIMITS)).toBe(1);
-    expect(betUnit(HUB_ROULETTE_LIMITS)).toBe(10_000);
+    expect(betUnit(HUB_ROULETTE_LIMITS)).toBe(5);
     expect(betUnit(normalizeLimits({ minBet: 25, maxBet: 1000, maxRoundStake: 5000, presets: [25, 100, 250] }))).toBe(25);
   });
 });
@@ -62,12 +62,12 @@ describe('½× (half)', () => {
   it('rounds down to the chip step and drops bets below the minimum (hub)', () => {
     const s = hubSlip();
     const bal = 10n ** 12n;
-    s.place('red', 50_000, bal); // -> 25K -> 20K
-    s.place('n:3', 10_000, bal); // -> 5K < 10K min: dropped
+    s.place('red', 50_000, bal); // -> 25K exact at the 5-coin step
+    s.place('n:3', 5, bal); // -> 0 < 5 min: dropped
     s.place('d:1', 1_000_000, bal); // -> 500K
     expect(s.half(bal)).toEqual({ ok: true });
-    expect(s.current).toEqual({ red: 20_000, 'd:1': 500_000 });
-    for (const v of Object.values(s.current)) expect(v % 10_000).toBe(0);
+    expect(s.current).toEqual({ red: 25_000, 'd:1': 500_000 });
+    for (const v of Object.values(s.current)) expect(v % 5).toBe(0);
   });
   it('standalone halves to whole credits', () => {
     const s = new BetSlip();
@@ -78,10 +78,10 @@ describe('½× (half)', () => {
   });
   it('refuses when every bet would fall below the minimum (table unchanged)', () => {
     const s = hubSlip();
-    s.place('red', 10_000, 10n ** 9n);
-    s.place('black', 10_000, 10n ** 9n);
+    s.place('red', 5, 10n ** 9n);
+    s.place('black', 5, 10n ** 9n);
     expect(s.half(10n ** 9n)).toEqual({ ok: false, reason: 'min' });
-    expect(s.current).toEqual({ red: 10_000, black: 10_000 });
+    expect(s.current).toEqual({ red: 5, black: 5 });
     const t = new BetSlip();
     t.place('red', 1, 10);
     expect(t.half()).toEqual({ ok: false, reason: 'min' });
@@ -189,8 +189,8 @@ describe('GameEngine ½× / 2×', () => {
     e.half();
     e.half(); // 50K
     expect(e.slip.current).toEqual({ red: 50_000 });
-    expect(e.half()).toEqual({ ok: true }); // 25K -> 20K (10K step)
-    expect(e.slip.current).toEqual({ red: 20_000 });
+    expect(e.half()).toEqual({ ok: true }); // 25K exact at the 5-coin step
+    expect(e.slip.current).toEqual({ red: 25_000 });
   });
 });
 
