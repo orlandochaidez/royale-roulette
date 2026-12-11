@@ -683,8 +683,9 @@ const EMPTY: string[] = [];
 /** Keep the chip denominations inside the host's presets (hub limits). */
 function withPresets(s: Settings, presets: number[] | undefined): Settings {
   if (!presets || !presets.length) return s;
-  // A subset the player picked from these presets is kept; anything else (the standalone defaults) becomes all presets.
-  const chosen = s.denoms.length > 0 && s.denoms.every((d) => presets.includes(d));
+  // A subset the player picked themselves is kept; anything else (standalone defaults, or a rack saved
+  // before new presets existed) becomes all presets, so new chips reach existing players.
+  const chosen = s.denomsSet === true && s.denoms.length > 0 && s.denoms.every((d) => presets.includes(d));
   const denoms = chosen ? s.denoms : [...presets];
   const chip = denoms.includes(s.chip) ? s.chip : denoms[0];
   return { ...s, denoms, chip };

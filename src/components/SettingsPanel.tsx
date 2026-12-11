@@ -7,7 +7,7 @@ export function SettingsPanel({ s, onChange, onClose, onResetAll, locked, availa
     const has = s.denoms.includes(v);
     if (has && s.denoms.length <= 1) return;
     const denoms = (has ? s.denoms.filter((d) => d !== v) : [...s.denoms, v]).sort((a, b) => a - b);
-    onChange({ ...s, denoms, chip: denoms.includes(s.chip) ? s.chip : denoms[0] });
+    onChange({ ...s, denoms, denomsSet: true, chip: denoms.includes(s.chip) ? s.chip : denoms[0] });
   };
   return (
     <div className="modal-back" onClick={onClose}>

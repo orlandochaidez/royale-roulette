@@ -10,6 +10,8 @@ export interface Settings {
   reducedMotion: boolean;
   startingBalance: number;
   denoms: number[];
+  /** true once the player picks their chip rack themselves in settings */
+  denomsSet?: boolean;
   chip: number;
   auto: AutoConfig;
 }
